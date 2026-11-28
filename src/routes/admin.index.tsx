@@ -56,6 +56,8 @@ import {
   getSources,
   getTopAdded,
   type Bucket,
+  type CustomerRow,
+  type CustomersDay,
   type DaySales,
   type HourCount,
   type ItemsSold,
@@ -100,6 +102,7 @@ const JUMP_LINKS = [
   { title: "Where visitors came from", label: "Where from" },
   { title: "Visitors who came back", label: "Came back" },
   { title: "Sales forecast", label: "Forecast" },
+  { title: "Customers", label: "Customers" },
   { title: "Fyxx Rewards", label: "Rewards" },
   { title: "Carts", label: "Carts" },
   { title: "Most added to cart", label: "Most added" },
@@ -189,6 +192,7 @@ function OverviewPage() {
       <VisitorsSection range={range} />
 
       <SalesForecastSection />
+      <CustomersSection />
       <RewardsSection />
 
       <CartsSection />
@@ -669,6 +673,247 @@ function SalesForecastSection() {
         </div>
       )}
     </Section>
+  );
+}
+
+const CHANNEL_NAME: Record<string, string> = {
+  website: "Website",
+  app: "Mobile app",
+  staff: "Staff order",
+  other: "Other",
+};
+const count = (v: number) => v.toLocaleString("en-US", { maximumFractionDigits: 0 });
+const share = (part: number, whole: number) =>
+  whole > 0 ? `${Math.round((part / whole) * 100)}%` : "";
+const howLong = (days: number) =>
+  days >= 365
+    ? `${(days / 365).toFixed(1)} years`
+    : days >= 60
+      ? `${Math.round(days / 30)} months`
+      : `${days} days`;
+
+/** "Customers": who bought on Fyxx Friday, new vs returning, accounts created. */
+function CustomersSection() {
+  const fn = useServerFn(getSalesForecast);
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["admin-sales-forecast"],
+    queryFn: () => fn(),
+    staleTime: 60_000,
+    refetchInterval: 5 * 60_000,
+    retry: 1,
+  });
+  const c = data?.customers.thisYear ?? null;
+  const ly = data?.customers.lastYear ?? null;
+  const was = (v: number | null | undefined) =>
+    v === null || v === undefined ? undefined : `2025: ${count(v)}`;
+  return (
+    <Section
+      title="Customers"
+      intro="Who bought on Fyxx Friday online (website, app and staff orders), by Shopify customer, after merges. New = their first order ever. The shop is counted by order."
+    >
+      {error ? (
+        <ErrorBox error={error} />
+      ) : isLoading || !data ? (
+        <Loading />
+      ) : !c ? (
+        <Note>Shows once Fyxx Friday has started.</Note>
+      ) : (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <StatCard label="Customers who bought" value={count(c.buyers)} sub={was(ly?.buyers)} />
+            <StatCard
+              label="New (first order ever)"
+              value={count(c.newBuyers)}
+              sub={`${share(c.newBuyers, c.buyers)} of buyers, ${formatJod(c.newTotal)}${
+                ly ? `. 2025: ${count(ly.newBuyers)}` : ""
+              }`}
+            />
+            <StatCard
+              label="Returning"
+              value={count(c.returningBuyers)}
+              sub={`${share(c.returningBuyers, c.buyers)} of buyers, ${formatJod(c.returningTotal)}${
+                ly ? `. 2025: ${count(ly.returningBuyers)}` : ""
+              }`}
+            />
+            <StatCard
+              label="Accounts created"
+              value={c.created === null ? "n/a" : count(c.created)}
+              sub={`${count(c.createdBought)} of them bought${
+                c.created ? ` (${share(c.createdBought, c.created)})` : ""
+              }${ly?.created !== null && ly?.created !== undefined ? `. 2025: ${count(ly.created)} created, ${count(ly.createdBought)} bought` : ""}`}
+            />
+          </div>
+          <div className="grid gap-3 lg:grid-cols-2">
+            <Panel>
+              <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
+                New customers: when they made their account
+              </p>
+              <Bars
+                total={c.newBuyers}
+                rows={[
+                  [
+                    "Made it today",
+                    c.newByAccountAge.createdToday,
+                    ly?.newByAccountAge.createdToday,
+                  ],
+                  [
+                    "In the last 30 days",
+                    c.newByAccountAge.under30Days,
+                    ly?.newByAccountAge.under30Days,
+                  ],
+                  [
+                    "1 to 12 months ago",
+                    c.newByAccountAge.under1Year,
+                    ly?.newByAccountAge.under1Year,
+                  ],
+                  ["Over a year ago", c.newByAccountAge.over1Year, ly?.newByAccountAge.over1Year],
+                ]}
+              />
+            </Panel>
+            <Panel>
+              <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
+                Returning customers: time since their last order
+              </p>
+              <Bars
+                total={c.returningBuyers}
+                rows={[
+                  [
+                    "Under 3 months",
+                    c.returningByGap.under3Months,
+                    ly?.returningByGap.under3Months,
+                  ],
+                  ["3 to 12 months", c.returningByGap.under1Year, ly?.returningByGap.under1Year],
+                  ["Over a year", c.returningByGap.over1Year, ly?.returningByGap.over1Year],
+                  ...(c.returningByGap.sameDayOnly > 0
+                    ? ([
+                        ["First order earlier today", c.returningByGap.sameDayOnly, undefined],
+                      ] as const)
+                    : []),
+                ]}
+              />
+            </Panel>
+          </div>
+          <div className="grid gap-3 lg:grid-cols-2">
+            <CustomerList
+              title="Had an account for over a year, first order today"
+              rows={c.sleepers}
+              dayLabel="Account age"
+            />
+            <CustomerList
+              title="Back after more than a year"
+              rows={c.comebacks}
+              dayLabel="Away for"
+            />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {count(c.moreThanOneOrder)} customers ordered more than once today.
+            {c.inStore
+              ? ` Shop (Retail and Dine-In): ${count(c.inStore.orders)} orders, ${count(
+                  c.inStore.newCustomers,
+                )} from first-time customers${
+                  c.inStore.noCustomer > 0
+                    ? `, ${count(c.inStore.noCustomer)} with no customer`
+                    : ""
+                }.`
+              : ""}{" "}
+            Accounts created counts every new Shopify customer today, also ones made by staff or at
+            the till. Grey numbers are Fyxx Friday 2025.
+          </p>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function Bars({
+  rows,
+  total,
+}: {
+  rows: ReadonlyArray<readonly [string, number, number | undefined]>;
+  total: number;
+}) {
+  const max = Math.max(1, ...rows.map((r) => Math.max(r[1], r[2] ?? 0)));
+  return (
+    <ul className="mt-3 space-y-2">
+      {rows.map(([label, v, lyv]) => (
+        <li key={label} className="grid grid-cols-[8.5rem_1fr_auto] items-center gap-2 text-xs">
+          <span>{label}</span>
+          <span className="space-y-0.5">
+            <span
+              className="block h-2.5 rounded-sm bg-ff-red"
+              style={{ width: `${(v / max) * 100}%` }}
+            />
+            {lyv !== undefined && lyv > 0 && (
+              <span
+                className="block h-1.5 rounded-sm bg-foreground/15"
+                style={{ width: `${(lyv / max) * 100}%` }}
+              />
+            )}
+          </span>
+          <span className="text-right tabular-nums">
+            {count(v)}
+            <span className="ml-1 text-muted-foreground">{share(v, total)}</span>
+            {lyv !== undefined && <span className="ml-1 text-foreground/40">({count(lyv)})</span>}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function CustomerList({
+  title,
+  rows,
+  dayLabel,
+}: {
+  title: string;
+  rows: CustomerRow[];
+  dayLabel: string;
+}) {
+  return (
+    <Panel>
+      <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
+        {title} ({rows.length})
+      </p>
+      {rows.length === 0 ? (
+        <p className="mt-2 text-xs text-muted-foreground">None.</p>
+      ) : (
+        <table className="mt-2 w-full text-xs">
+          <thead>
+            <tr className="text-left text-muted-foreground">
+              <th className="pb-1 font-normal">Order</th>
+              <th className="pb-1 font-normal">Channel</th>
+              <th className="pb-1 text-right font-normal">{dayLabel}</th>
+              <th className="pb-1 text-right font-normal">Spent (JOD)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.order} className="border-t border-border/60">
+                <td className="py-1 pr-2">
+                  <a
+                    className="underline-offset-2 hover:underline"
+                    href={`https://admin.shopify.com/store/drynksapp/orders?query=${encodeURIComponent(r.order.replace("#", ""))}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {r.order}
+                  </a>
+                </td>
+                <td className="py-1 pr-2">{CHANNEL_NAME[r.channel] ?? r.channel}</td>
+                <td className="py-1 text-right tabular-nums">{howLong(r.days)}</td>
+                <td className="py-1 text-right tabular-nums">
+                  {r.total.toLocaleString("en-US", {
+                    minimumFractionDigits: 3,
+                    maximumFractionDigits: 3,
+                  })}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Panel>
   );
 }
 

@@ -704,6 +704,82 @@ function toHours(raw: unknown): HourCount[] | null {
     return { orders: n(r["orders"]), total: n(r["total"]) };
   });
 }
+export type CustomerRow = { order: string; channel: string; days: number; total: number };
+/** Customers section (online buyers: website, app, staff orders; the shop by order). */
+export type CustomersDay = {
+  buyers: number;
+  newBuyers: number;
+  returningBuyers: number;
+  newTotal: number;
+  returningTotal: number;
+  moreThanOneOrder: number;
+  newByAccountAge: {
+    createdToday: number;
+    under30Days: number;
+    under1Year: number;
+    over1Year: number;
+  };
+  returningByGap: {
+    under3Months: number;
+    under1Year: number;
+    over1Year: number;
+    sameDayOnly: number;
+  };
+  created: number | null;
+  createdBought: number;
+  sleepers: CustomerRow[];
+  comebacks: CustomerRow[];
+  inStore: { orders: number; newCustomers: number; noCustomer: number } | null;
+};
+function toCustomers(raw: unknown): CustomersDay | null {
+  const r = raw as Record<string, unknown> | undefined;
+  if (!r || typeof r !== "object" || !("buyers" in r)) return null;
+  const obj = (x: unknown) => (x ?? {}) as Record<string, unknown>;
+  const a = obj(r["newByAccountAge"]);
+  const g = obj(r["returningByGap"]);
+  const rows = (x: unknown, key: string): CustomerRow[] =>
+    (Array.isArray(x) ? x : []).map((v) => {
+      const o = obj(v);
+      return {
+        order: String(o["order"] ?? ""),
+        channel: String(o["channel"] ?? ""),
+        days: n(o[key]),
+        total: n(o["total"]),
+      };
+    });
+  const st = r["inStore"] ? obj(r["inStore"]) : null;
+  return {
+    buyers: n(r["buyers"]),
+    newBuyers: n(r["newBuyers"]),
+    returningBuyers: n(r["returningBuyers"]),
+    newTotal: n(r["newTotal"]),
+    returningTotal: n(r["returningTotal"]),
+    moreThanOneOrder: n(r["moreThanOneOrder"]),
+    newByAccountAge: {
+      createdToday: n(a["createdToday"]),
+      under30Days: n(a["under30Days"]),
+      under1Year: n(a["under1Year"]),
+      over1Year: n(a["over1Year"]),
+    },
+    returningByGap: {
+      under3Months: n(g["under3Months"]),
+      under1Year: n(g["under1Year"]),
+      over1Year: n(g["over1Year"]),
+      sameDayOnly: n(g["sameDayOnly"]),
+    },
+    created: r["created"] === null || r["created"] === undefined ? null : n(r["created"]),
+    createdBought: n(r["createdBought"]),
+    sleepers: rows(r["sleepers"], "accountDays"),
+    comebacks: rows(r["comebacks"], "awayDays"),
+    inStore: st
+      ? {
+          orders: n(st["orders"]),
+          newCustomers: n(st["newCustomers"]),
+          noCustomer: n(st["noCustomer"]),
+        }
+      : null,
+  };
+}
 export type SalesForecast = {
   mode: "before" | "friday" | "after";
   now: string;
@@ -731,6 +807,8 @@ export type SalesForecast = {
   saleStart: string;
   /** Items sold (Retail, no Dine-In): by category and best sellers, today and last year. */
   items: { thisYear: ItemsSold | null; lastYear: ItemsSold | null };
+  /** Customers: new vs returning, accounts created, today and last year. */
+  customers: { thisYear: CustomersDay | null; lastYear: CustomersDay | null };
   /** Marketing costs for this year's Fyxx Friday (bf_settings.forecast_costs). */
   costs: { metaAds: number; flyers: number } | null;
   /** Orders and sales per Amman hour (0 to 23): today and last year's Fyxx Friday. */
@@ -848,6 +926,7 @@ export const getSalesForecast = createServerFn({ method: "GET" }).handler(
     let thisYearHours: HourCount[] | null = null;
     let changes: SalesForecast["changes"] = null;
     let thisYearItems: ItemsSold | null = null;
+    let thisYearCustomers: CustomersDay | null = null;
     let thisYearError: string | null = null;
     let pace: number | null = null;
     if (mode !== "before") {
@@ -864,6 +943,7 @@ export const getSalesForecast = createServerFn({ method: "GET" }).handler(
           thisYear = { ...toBucket(r), channels: toChannels(r.channels) };
           thisYearHours = toHours(r["byHour"]);
           thisYearItems = toItems(r["items"]);
+          thisYearCustomers = toCustomers(r["customers"]);
           const c = (r["cancelled"] ?? {}) as Record<string, unknown>;
           const e = (r["edited"] ?? {}) as Record<string, unknown>;
           changes = {
@@ -901,6 +981,10 @@ export const getSalesForecast = createServerFn({ method: "GET" }).handler(
       items: {
         thisYear: thisYearItems,
         lastYear: toItems((ly as Record<string, unknown> | undefined)?.["items"]),
+      },
+      customers: {
+        thisYear: thisYearCustomers,
+        lastYear: toCustomers((ly as Record<string, unknown> | undefined)?.["customers"]),
       },
       costs: fc ? { metaAds: n(fc["meta_ads"]), flyers: n(fc["flyers"]) } : null,
       changes,
