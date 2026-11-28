@@ -9,6 +9,9 @@
 //       reads Shopify orders placed through the Black Friday site, using
 //       Pulse's Shopify app (SHOPIFY_STORE / SHOPIFY_CLIENT_ID /
 //       SHOPIFY_CLIENT_SECRET). READ ONLY. Never changes any secret.
+//   { key, action: "cohort_build" | "cohort_refresh" | "cohort_refresh_totals", cohort,
+//     since?, until? } -> Fyxx Friday customer groups (bf_cohort): freeze the sale
+//       day's buyers, then add their later orders (bf_cohort_orders).
 //   { key, action: "day_sales", since, until }    -> all Shopify orders in the
 //       range (every channel), count and total, split into in store (Point of
 //       Sale) and online (everything else). Cancelled and test orders left out.
@@ -1038,6 +1041,219 @@ async function daySales(since: string, until: string, wantList = false) {
   };
 }
 
+// ── Customer groups after Fyxx Friday (bf_cohort, bf_cohort_orders) ──
+// The buyers of the sale day are frozen once (cohort_build). Their later
+// orders (every channel incl. shop copies from the Odoo Connector) are added
+// by cohort_refresh: a scan of recent orders with margin (daily), or, for an
+// old group, each customer's orders without margin (cohort_refresh_totals).
+const COHORT_ORDERS_QUERY = `
+  query bfCohortOrders($q: String!, $after: String) {
+    orders(first: 50, after: $after, query: $q, sortKey: CREATED_AT) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id name createdAt cancelledAt test sourceName
+        app { name }
+        customAttributes { key value }
+        currentTotalPriceSet { shopMoney { amount } }
+        totalTipReceivedSet { shopMoney { amount } }
+        customer { id }
+        lineItems(first: 60) {
+          nodes {
+            quantity currentQuantity isGiftCard sku title
+            variant { legacyResourceId sku }
+            originalTotalSet { shopMoney { amount } }
+            discountAllocations { allocatedAmountSet { shopMoney { amount } } }
+          }
+        }
+      }
+    }
+  }
+`;
+
+// deno-lint-ignore no-explicit-any
+function orderMargin(o: any, costs: Awaited<ReturnType<typeof loadCosts>> | null) {
+  let margin = 0;
+  let costedNet = 0;
+  for (const li of o.lineItems?.nodes ?? []) {
+    if (li.isGiftCard || /^tips?$/i.test(String(li.title ?? "").trim())) continue;
+    const gross = Number(li.originalTotalSet?.shopMoney?.amount) || 0;
+    const off = (li.discountAllocations ?? []).reduce(
+      // deno-lint-ignore no-explicit-any
+      (t: number, a: any) => t + (Number(a.allocatedAmountSet?.shopMoney?.amount) || 0),
+      0,
+    );
+    const qty = Number(li.quantity) || 0;
+    const cur = li.currentQuantity == null ? qty : Number(li.currentQuantity) || 0;
+    const paid = Math.max(0, gross - off) * (qty > 0 ? cur / qty : 1);
+    const sku = String(li.sku ?? li.variant?.sku ?? "").trim();
+    const cost =
+      (sku ? costs?.bySku.get(sku) : undefined) ??
+      costs?.byVariant.get(String(li.variant?.legacyResourceId ?? ""));
+    if (cost === undefined) continue;
+    const net = paid / SALES_TAX;
+    costedNet += net;
+    margin += net - cost * cur;
+  }
+  return { margin: r3(margin), costedNet: r3(costedNet) };
+}
+
+async function cohortBuild(cohort: string, since: string, until: string) {
+  // deno-lint-ignore no-explicit-any
+  const r: any = await daySales(since, until, true);
+  // deno-lint-ignore no-explicit-any
+  const rows = (r.buyers ?? []).map((b: any) => ({
+    cohort,
+    customer_id: b.id,
+    name: b.name,
+    segment: b.type,
+    old_account: b.type === "new" && Date.parse(b.accountCreated) < Date.parse(since),
+    bf_order: b.order,
+    bf_channel: b.channel,
+    account_created: b.accountCreated,
+    last_before: b.lastBefore,
+    sale_end: until,
+  }));
+  // Frozen: customers already in the group are left as they are.
+  const { error } = await db
+    .from("bf_cohort")
+    .upsert(rows, { onConflict: "cohort,customer_id", ignoreDuplicates: true });
+  if (error) throw new Error(error.message);
+  return { status: "ok", customers: rows.length };
+}
+
+async function cohortRefresh(cohort: string) {
+  const { data: members, error } = await db
+    .from("bf_cohort")
+    .select("customer_id, sale_end")
+    .eq("cohort", cohort);
+  if (error) throw new Error(error.message);
+  if (!members?.length) return { status: "ok", note: "empty group" };
+  const ids = new Set(members.map((m) => m.customer_id));
+  const saleEnd = Date.parse(members[0].sale_end);
+  const key = `cohort_refresh_${cohort}`;
+  const { data: st } = await db.from("bf_settings").select("value").eq("key", key).maybeSingle();
+  const lastRun = Date.parse(String((st?.value as Record<string, unknown> | null)?.["at"] ?? ""));
+  // Look back 3 days before the last run so recent edits and cancellations are caught.
+  const from = new Date(
+    Math.max(saleEnd, Number.isFinite(lastRun) ? lastRun - 3 * 86_400_000 : saleEnd),
+  ).toISOString();
+  const startedAt = new Date().toISOString();
+  const costs = await loadCosts().catch(() => null);
+  let after: string | null = null;
+  let scanned = 0;
+  // deno-lint-ignore no-explicit-any
+  const upserts: any[] = [];
+  const removes: string[] = [];
+  for (let p = 0; p < 200; p++) {
+    // deno-lint-ignore no-explicit-any
+    const d: any = await gql(COHORT_ORDERS_QUERY, { q: `created_at:>='${from}'`, after });
+    for (const o of d.orders.nodes) {
+      scanned += 1;
+      if (o.test || !o.customer || !ids.has(o.customer.id)) continue;
+      if (o.cancelledAt) {
+        removes.push(o.id);
+        continue;
+      }
+      const total =
+        (Number(o.currentTotalPriceSet?.shopMoney?.amount) || 0) -
+        (Number(o.totalTipReceivedSet?.shopMoney?.amount) || 0);
+      const m = orderMargin(o, costs);
+      upserts.push({
+        cohort,
+        order_id: o.id,
+        customer_id: o.customer.id,
+        order_name: o.name,
+        created_at: o.createdAt,
+        channel: channelOf(o),
+        total: r3(total),
+        margin: costs ? m.margin : null,
+        costed_net: costs ? m.costedNet : null,
+        updated_at: startedAt,
+      });
+    }
+    if (!d.orders.pageInfo.hasNextPage) break;
+    after = d.orders.pageInfo.endCursor;
+  }
+  if (upserts.length) {
+    const { error: e } = await db
+      .from("bf_cohort_orders")
+      .upsert(upserts, { onConflict: "cohort,order_id" });
+    if (e) throw new Error(e.message);
+  }
+  if (removes.length) {
+    await db.from("bf_cohort_orders").delete().eq("cohort", cohort).in("order_id", removes);
+  }
+  await db
+    .from("bf_settings")
+    .upsert({ key, value: { at: startedAt, from, scanned, saved: upserts.length } });
+  return { status: "ok", from, scanned, saved: upserts.length, removed: removes.length };
+}
+
+/** Old group (e.g. 2025): each customer's orders after the sale, totals only (no margin). */
+async function cohortRefreshTotals(cohort: string) {
+  const { data: members, error } = await db
+    .from("bf_cohort")
+    .select("customer_id, sale_end")
+    .eq("cohort", cohort);
+  if (error) throw new Error(error.message);
+  const q = `
+    query bfCohortTotals($ids: [ID!]!, $q: String!) {
+      nodes(ids: $ids) {
+        ... on Customer {
+          id
+          orders(first: 100, query: $q, sortKey: CREATED_AT) {
+            nodes {
+              id name createdAt cancelledAt test sourceName
+              app { name }
+              currentTotalPriceSet { shopMoney { amount } }
+              totalTipReceivedSet { shopMoney { amount } }
+            }
+          }
+        }
+      }
+    }`;
+  let saved = 0;
+  const list = members ?? [];
+  for (let i = 0; i < list.length; i += 5) {
+    const chunk = list.slice(i, i + 5);
+    // deno-lint-ignore no-explicit-any
+    const d: any = await gql(q, {
+      ids: chunk.map((m) => m.customer_id),
+      q: `created_at:>='${new Date(chunk[0].sale_end).toISOString()}'`,
+    });
+    // deno-lint-ignore no-explicit-any
+    const rows: any[] = [];
+    for (const c of d.nodes ?? []) {
+      if (!c?.id) continue;
+      for (const o of c.orders?.nodes ?? []) {
+        if (o.test || o.cancelledAt) continue;
+        rows.push({
+          cohort,
+          order_id: o.id,
+          customer_id: c.id,
+          order_name: o.name,
+          created_at: o.createdAt,
+          channel: channelOf(o),
+          total: r3(
+            (Number(o.currentTotalPriceSet?.shopMoney?.amount) || 0) -
+              (Number(o.totalTipReceivedSet?.shopMoney?.amount) || 0),
+          ),
+          margin: null,
+          costed_net: null,
+        });
+      }
+    }
+    if (rows.length) {
+      const { error: e } = await db
+        .from("bf_cohort_orders")
+        .upsert(rows, { onConflict: "cohort,order_id" });
+      if (e) throw new Error(e.message);
+      saved += rows.length;
+    }
+  }
+  return { status: "ok", customers: list.length, saved };
+}
+
 // ── "Your usual": Klaviyo (read only) ──
 const KLAVIYO_API = "https://a.klaviyo.com/api";
 const ORDERED_PRODUCT = "SuKssc"; // Shopify "Ordered Product" metric
@@ -1219,6 +1435,32 @@ Deno.serve(async (req) => {
       return json({ status: "ok", orders, afterVisit });
     } catch (e) {
       console.error("[bf-admin]", String((e as Error).message));
+      return json({ status: "error", message: String((e as Error).message).slice(0, 300) });
+    }
+  }
+
+  // Customer groups after the sale (see cohortBuild / cohortRefresh).
+  if (
+    body.action === "cohort_build" ||
+    body.action === "cohort_refresh" ||
+    body.action === "cohort_refresh_totals"
+  ) {
+    const cohort = String(body.cohort ?? "");
+    if (!/^ff\d\d$/.test(cohort)) return json({ error: "Bad cohort" }, 400);
+    try {
+      if (body.action === "cohort_build") {
+        if (!isIso(body.since) || !isIso(body.until)) return json({ error: "Bad range" }, 400);
+        return json(
+          await cohortBuild(
+            cohort,
+            new Date(body.since).toISOString(),
+            new Date(body.until).toISOString(),
+          ),
+        );
+      }
+      if (body.action === "cohort_refresh") return json(await cohortRefresh(cohort));
+      return json(await cohortRefreshTotals(cohort));
+    } catch (e) {
       return json({ status: "error", message: String((e as Error).message).slice(0, 300) });
     }
   }
