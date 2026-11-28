@@ -217,7 +217,7 @@ const DAY_SALES_QUERY = `
         totalTipReceivedSet { shopMoney { amount } }
         customAttributes { key value }
         customer {
-          id createdAt numberOfOrders
+          id createdAt numberOfOrders displayName
           first: orders(first: 5, sortKey: CREATED_AT) { nodes { id cancelledAt } }
           before: orders(first: 1, sortKey: CREATED_AT, reverse: true, query: $before) {
             nodes { createdAt }
@@ -312,12 +312,18 @@ type Bucket = {
   memberTotal: number;
   /** Orders that were the customer's first ever order (a new customer). */
   newCustomers: number;
-  /** Orders with no customer attached (common in store), so new/returning is unknown. */
+  /**
+   * Orders with no real customer: none attached, or a walk-in placeholder
+   * (bf_settings.walk_in_customers, e.g. "Cash & Carry", "Shopify Draft (No
+   * Customer)"). New/returning is unknown for these.
+   */
   noCustomer: number;
+  noCustomerTotal: number;
 };
 const bucket = (): Bucket => ({
   newCustomers: 0,
   noCustomer: 0,
+  noCustomerTotal: 0,
   orders: 0,
   total: 0,
   margin: 0,
@@ -370,7 +376,30 @@ const odooTime = (iso: string) => new Date(iso).toISOString().slice(0, 19).repla
  * (line subtotal without tax minus Odoo cost by SKU, the same costs as online),
  * new customers (customer with no earlier POS order) and orders with no customer.
  */
-async function odooPos(since: string, until: string, bySku: Map<string, number> | null) {
+/** Walk-in placeholder customers (bf_settings.walk_in_customers), lower case. */
+async function loadWalkIns(): Promise<(name: unknown) => boolean> {
+  const { data } = await db
+    .from("bf_settings")
+    .select("value")
+    .eq("key", "walk_in_customers")
+    .maybeSingle();
+  const names = (Array.isArray(data?.value) ? data.value : []).map((x: unknown) =>
+    String(x).trim().toLowerCase(),
+  );
+  return (name: unknown) =>
+    names.includes(
+      String(name ?? "")
+        .trim()
+        .toLowerCase(),
+    );
+}
+
+async function odooPos(
+  since: string,
+  until: string,
+  bySku: Map<string, number> | null,
+  isWalkIn: (name: unknown) => boolean = () => false,
+) {
   if (!ODOO_URL || !ODOO_DB || !ODOO_USER || !ODOO_KEY) throw new Error("Odoo not configured");
   const uid = await odooRpc("common", "authenticate", [ODOO_DB, ODOO_USER, ODOO_KEY, {}]);
   if (!uid) throw new Error("Odoo sign-in failed");
@@ -407,6 +436,8 @@ async function odooPos(since: string, until: string, bySku: Map<string, number> 
   const hours = emptyHours();
   const tills: Record<string, { orders: number; total: number }> = {};
   if (!orders.length) return { retail, dineIn, tills, hours, items: [] as ItemSold[], tips: 0 };
+  // Walk-in placeholders ("Cash & Carry") count as no customer.
+  for (const o of orders) if (o.partner_id && isWalkIn(o.partner_id[1])) o.partner_id = false;
   for (const o of orders) {
     const t = Array.isArray(o.config_id) ? String(o.config_id[1]) : "unknown";
     tills[t] ??= { orders: 0, total: 0 };
@@ -504,7 +535,10 @@ async function odooPos(since: string, until: string, bySku: Map<string, number> 
     const b = v.dine > v.retail ? dineIn : retail;
     bucketOf.set(o.id, b);
     b.orders += 1;
-    if (!o.partner_id) b.noCustomer += 1;
+    if (!o.partner_id) {
+      b.noCustomer += 1;
+      b.noCustomerTotal += Number(o.amount_total) || 0;
+    }
   }
   // New customers: partners in these orders with no POS order before `since`.
   const partners = [...new Set(orders.filter((o) => o.partner_id).map((o) => o.partner_id[0]))];
@@ -591,6 +625,7 @@ async function customerSummary(
   until: string,
   buyers: Map<string, Buyer>,
   shop: { retail: Bucket; dineIn: Bucket },
+  online: Bucket,
 ) {
   const start = Date.parse(since);
   const end = Date.parse(until);
@@ -613,6 +648,12 @@ async function customerSummary(
       orders: shop.retail.orders + shop.dineIn.orders,
       newCustomers: shop.retail.newCustomers + shop.dineIn.newCustomers,
       noCustomer: shop.retail.noCustomer + shop.dineIn.noCustomer,
+      noCustomerTotal: r3(shop.retail.noCustomerTotal + shop.dineIn.noCustomerTotal),
+    },
+    // Online orders with no real customer (walk-in placeholder or none).
+    noCustomer: {
+      orders: online.noCustomer,
+      total: r3(online.noCustomerTotal),
     },
   };
   for (const b of buyers.values()) {
@@ -729,6 +770,7 @@ async function daySales(since: string, until: string) {
         .toLowerCase(),
     ) || /corkage/i.test(String(li.title ?? ""));
   const items: ItemSold[] = [];
+  const isWalkIn = await loadWalkIns();
   // In-store from Odoo POS itself for days after the move to Odoo; if Odoo
   // can't be read, fall back to the Odoo Connector's copies in Shopify.
   let odoo: { retail: Bucket; dineIn: Bucket } | null = null;
@@ -743,7 +785,7 @@ async function daySales(since: string, until: string) {
   let odooError: string | null = null;
   if (since >= ODOO_POS_FROM) {
     try {
-      const r = await odooPos(since, until, costs?.bySku ?? null);
+      const r = await odooPos(since, until, costs?.bySku ?? null, isWalkIn);
       odoo = { retail: r.retail, dineIn: r.dineIn };
       items.push(...r.items);
       tips = r3(tips + r.tips);
@@ -803,8 +845,12 @@ async function daySales(since: string, until: string) {
       // (Cancelled orders don't count: the first order that wasn't cancelled.)
       // deno-lint-ignore no-explicit-any
       const firstId = o.customer?.first?.nodes?.find((x: any) => !x.cancelledAt)?.id;
-      if (!o.customer) one.noCustomer = 1;
-      else if (firstId === o.id) one.newCustomers = 1;
+      // Walk-in placeholders ("Shopify Draft (No Customer)") count as no customer.
+      if (o.customer && isWalkIn(o.customer.displayName)) o.customer = null;
+      if (!o.customer) {
+        one.noCustomer = 1;
+        one.noCustomerTotal = one.total;
+      } else if (firstId === o.id) one.newCustomers = 1;
       // Free gifts given with this order: their cost comes off the margin.
       const giftCost = giftCostOf.get(o.name);
       if (giftCost !== undefined) {
@@ -892,7 +938,13 @@ async function daySales(since: string, until: string) {
         dinePart.total = one.total * share;
         one.total -= dinePart.total;
         if (dinePaid > retailPaid) {
-          for (const k of ["orders", "newCustomers", "noCustomer", "memberOrders"] as const) {
+          for (const k of [
+            "orders",
+            "newCustomers",
+            "noCustomer",
+            "noCustomerTotal",
+            "memberOrders",
+          ] as const) {
             dinePart[k] = one[k];
             one[k] = 0;
           }
@@ -910,18 +962,21 @@ async function daySales(since: string, until: string) {
     if (!d.orders.pageInfo.hasNextPage) break;
     after = d.orders.pageInfo.endCursor;
   }
-  const online = bucket();
-  for (const k of ["website", "app", "staff", "other"]) add(online, channels[k]);
   const round = (b: Bucket) => {
     for (const k of Object.keys(b) as Array<keyof Bucket>) b[k] = r3(b[k]);
     return b;
   };
   for (const k of Object.keys(channels)) round(channels[k]);
   round(fridaySite);
-  const customers = await customerSummary(since, until, buyers, {
-    retail: channels.inStore,
-    dineIn: channels.dineIn,
-  });
+  const online = bucket();
+  for (const k of ["website", "app", "staff", "other"]) add(online, channels[k]);
+  const customers = await customerSummary(
+    since,
+    until,
+    buyers,
+    { retail: channels.inStore, dineIn: channels.dineIn },
+    online,
+  );
   return {
     status: "ok",
     customers,
@@ -1146,6 +1201,43 @@ Deno.serve(async (req) => {
 
   // Read-only check: Odoo POS paid sales in a range by till and product category
   // (Odoo product category and POS category), sales without tax and quantity.
+  // Read only: Odoo POS orders in the range by customer name (top 15), to spot
+  // walk-in placeholders like "Cash & Carry".
+  if (body.action === "odoo_pos_partners") {
+    if (!isIso(body.since) || !isIso(body.until)) return json({ error: "Bad range" }, 400);
+    try {
+      const uid = await odooRpc("common", "authenticate", [ODOO_DB, ODOO_USER, ODOO_KEY, {}]);
+      // deno-lint-ignore no-explicit-any
+      const groups: any[] = await odooRpc("object", "execute_kw", [
+        ODOO_DB,
+        uid,
+        ODOO_KEY,
+        "pos.order",
+        "read_group",
+        [
+          [
+            ["date_order", ">=", odooTime(body.since)],
+            ["date_order", "<", odooTime(body.until)],
+            ["state", "in", ["paid", "done", "invoiced"]],
+          ],
+          ["amount_total:sum"],
+          ["partner_id"],
+        ],
+        { lazy: false, orderby: "__count desc", limit: 15 },
+      ]);
+      return json({
+        status: "ok",
+        partners: groups.map((g) => ({
+          name: Array.isArray(g.partner_id) ? g.partner_id[1] : "(none)",
+          orders: g.__count,
+          total: r3(Number(g.amount_total) || 0),
+        })),
+      });
+    } catch (e) {
+      return json({ status: "error", message: String((e as Error).message).slice(0, 200) });
+    }
+  }
+
   if (body.action === "odoo_pos_categories") {
     if (!isIso(body.since) || !isIso(body.until)) return json({ error: "Bad range" }, 400);
     try {
