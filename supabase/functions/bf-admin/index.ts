@@ -220,7 +220,7 @@ const DAY_SALES_QUERY = `
         totalTipReceivedSet { shopMoney { amount } }
         customAttributes { key value }
         customer {
-          id createdAt numberOfOrders displayName
+          id createdAt numberOfOrders displayName tags
           first: orders(first: 5, sortKey: CREATED_AT) { nodes { id cancelledAt } }
           before: orders(first: 1, sortKey: CREATED_AT, reverse: true, query: $before) {
             nodes { createdAt }
@@ -395,6 +395,13 @@ async function loadWalkIns(): Promise<(name: unknown) => boolean> {
         .trim()
         .toLowerCase(),
     );
+}
+
+/** A staff account in Shopify (tag CUSTOMER_INTERNAL or INTERNAL_EMPLOYEE). */
+function isInternal(tags: unknown) {
+  return (Array.isArray(tags) ? tags : []).some((t) =>
+    /^(customer_internal|internal_employee)$/i.test(String(t).trim()),
+  );
 }
 
 async function odooPos(
@@ -872,6 +879,8 @@ async function daySales(since: string, until: string, wantList = false) {
       const firstId = o.customer?.first?.nodes?.find((x: any) => !x.cancelledAt)?.id;
       // Walk-in placeholders ("Shopify Draft (No Customer)") count as no customer.
       if (o.customer && isWalkIn(o.customer.displayName)) o.customer = null;
+      // Staff accounts (tagged internal) aren't customers either.
+      if (o.customer && isInternal(o.customer.tags)) o.customer = null;
       if (!o.customer) {
         one.noCustomer = 1;
         one.noCustomerTotal = one.total;
@@ -1189,7 +1198,10 @@ async function cohortRefresh(cohort: string) {
   return { status: "ok", from, scanned, saved: upserts.length, removed: removes.length };
 }
 
-/** Old group (e.g. 2025): each customer's orders after the sale, totals only (no margin). */
+/**
+ * Old group (e.g. 2025): each customer's orders in the year after the sale,
+ * totals only (no margin).
+ */
 async function cohortRefreshTotals(cohort: string) {
   const { data: members, error } = await db
     .from("bf_cohort")
@@ -1197,40 +1209,40 @@ async function cohortRefreshTotals(cohort: string) {
     .eq("cohort", cohort);
   if (error) throw new Error(error.message);
   const q = `
-    query bfCohortTotals($ids: [ID!]!, $q: String!) {
-      nodes(ids: $ids) {
-        ... on Customer {
-          id
-          orders(first: 100, query: $q, sortKey: CREATED_AT) {
-            nodes {
-              id name createdAt cancelledAt test sourceName
-              app { name }
-              currentTotalPriceSet { shopMoney { amount } }
-              totalTipReceivedSet { shopMoney { amount } }
-            }
+    query bfCohortTotals($id: ID!, $q: String!, $after: String) {
+      customer(id: $id) {
+        orders(first: 100, after: $after, query: $q, sortKey: CREATED_AT) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id name createdAt cancelledAt test sourceName
+            app { name }
+            currentTotalPriceSet { shopMoney { amount } }
+            totalTipReceivedSet { shopMoney { amount } }
           }
         }
       }
     }`;
   let saved = 0;
   const list = members ?? [];
-  for (let i = 0; i < list.length; i += 5) {
-    const chunk = list.slice(i, i + 5);
-    // deno-lint-ignore no-explicit-any
-    const d: any = await gql(q, {
-      ids: chunk.map((m) => m.customer_id),
-      q: `created_at:>='${new Date(chunk[0].sale_end).toISOString()}'`,
-    });
-    // deno-lint-ignore no-explicit-any
-    const rows: any[] = [];
-    for (const c of d.nodes ?? []) {
-      if (!c?.id) continue;
-      for (const o of c.orders?.nodes ?? []) {
-        if (o.test || o.cancelledAt) continue;
-        rows.push({
+  await db.from("bf_cohort_orders").delete().eq("cohort", cohort);
+  for (const m of list) {
+    const end = Date.parse(m.sale_end);
+    const range = `created_at:>='${new Date(end).toISOString()}' AND created_at:<'${new Date(
+      end + 365 * 86_400_000,
+    ).toISOString()}'`;
+    let after: string | null = null;
+    for (let p = 0; p < 30; p++) {
+      // deno-lint-ignore no-explicit-any
+      const d: any = await gql(q, { id: m.customer_id, q: range, after });
+      const conn = d.customer?.orders;
+      if (!conn) break;
+      // deno-lint-ignore no-explicit-any
+      const rows = (conn.nodes ?? [])
+        .filter((o: any) => !o.test && !o.cancelledAt)
+        .map((o: any) => ({
           cohort,
           order_id: o.id,
-          customer_id: c.id,
+          customer_id: m.customer_id,
           order_name: o.name,
           created_at: o.createdAt,
           channel: channelOf(o),
@@ -1240,15 +1252,16 @@ async function cohortRefreshTotals(cohort: string) {
           ),
           margin: null,
           costed_net: null,
-        });
+        }));
+      if (rows.length) {
+        const { error: e } = await db
+          .from("bf_cohort_orders")
+          .upsert(rows, { onConflict: "cohort,order_id" });
+        if (e) throw new Error(e.message);
+        saved += rows.length;
       }
-    }
-    if (rows.length) {
-      const { error: e } = await db
-        .from("bf_cohort_orders")
-        .upsert(rows, { onConflict: "cohort,order_id" });
-      if (e) throw new Error(e.message);
-      saved += rows.length;
+      if (!conn.pageInfo.hasNextPage) break;
+      after = conn.pageInfo.endCursor;
     }
   }
   return { status: "ok", customers: list.length, saved };

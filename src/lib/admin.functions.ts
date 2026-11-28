@@ -1644,3 +1644,89 @@ export const getRewardsFunnel = createServerFn({ method: "GET" }).handler(async 
     people: n(r.people),
   }));
 });
+
+// ── Fyxx Friday customers after the sale (bf_cohort) ───────────────────
+
+export type CohortRow = {
+  segment: "new" | "retained" | "reactivated";
+  customers: number;
+  oldAccount: number;
+  back: { d30: number; d60: number; d90: number; d180: number; d365: number };
+  buyers: number;
+  orders: number;
+  spend: number;
+  margin: number;
+  costedNet: number;
+  saleEnd: string;
+};
+export type CohortReport = {
+  ff26: CohortRow[];
+  ff25: CohortRow[];
+  weeks: Array<{
+    segment: string;
+    week: number;
+    buyers: number;
+    orders: number;
+    spend: number;
+    margin: number;
+  }>;
+  updatedAt: string | null;
+  /** What Fyxx Friday 2026 cost: Meta ads, flyers, free gifts (bf_settings.forecast_costs). */
+  cost: { metaAds: number; flyers: number; gifts: number };
+};
+
+/** Customers of Fyxx Friday 2026 (and 2025 to compare): did they come back, what they spent since. */
+export const getCohortReport = createServerFn({ method: "GET" }).handler(
+  async (): Promise<CohortReport> => {
+    const { assertAdmin } = await import("./admin-session.server");
+    await assertAdmin();
+    const client = await db();
+    const rows = async (cohort: string): Promise<CohortRow[]> => {
+      const { data, error } = await client.rpc("bf_cohort_report", { p_cohort: cohort });
+      if (error) throw new Error(error.message);
+      return ((data as Record<string, unknown>[] | null) ?? []).map((r) => ({
+        segment: String(r["segment"]) as CohortRow["segment"],
+        customers: n(r["customers"]),
+        oldAccount: n(r["old_account"]),
+        back: {
+          d30: n(r["back_30"]),
+          d60: n(r["back_60"]),
+          d90: n(r["back_90"]),
+          d180: n(r["back_180"]),
+          d365: n(r["back_365"]),
+        },
+        buyers: n(r["buyers"]),
+        orders: n(r["orders"]),
+        spend: n(r["spend"]),
+        margin: n(r["margin"]),
+        costedNet: n(r["costed_net"]),
+        saleEnd: String(r["sale_end"] ?? ""),
+      }));
+    };
+    const [ff26, ff25] = await Promise.all([rows("ff26"), rows("ff25")]);
+    const { data: w, error: we } = await client.rpc("bf_cohort_weeks", { p_cohort: "ff26" });
+    if (we) throw new Error(we.message);
+    const { data: cfg } = await client
+      .from("bf_settings")
+      .select("key, value")
+      .in("key", ["cohort_refresh_ff26", "forecast_costs"]);
+    const get = (k: string) =>
+      ((cfg as Array<{ key: string; value: unknown }> | null) ?? []).find((x) => x.key === k)
+        ?.value as Record<string, unknown> | undefined;
+    const fc = get("forecast_costs") ?? {};
+    return {
+      ff26,
+      ff25,
+      weeks: ((w as Record<string, unknown>[] | null) ?? []).map((r) => ({
+        segment: String(r["segment"]),
+        week: n(r["week"]),
+        buyers: n(r["buyers"]),
+        orders: n(r["orders"]),
+        spend: n(r["spend"]),
+        margin: n(r["margin"]),
+      })),
+      updatedAt: (get("cohort_refresh_ff26")?.["at"] as string | undefined) ?? null,
+      cost: { metaAds: n(fc["meta_ads"]), flyers: n(fc["flyers"]), gifts: n(fc["gifts"]) },
+    };
+  },
+);

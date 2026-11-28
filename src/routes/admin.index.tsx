@@ -47,6 +47,8 @@ import {
 } from "@/components/admin/AdminUi";
 import {
   getCarts,
+  getCohortReport,
+  type CohortRow,
   getOfferSwitches,
   setOfferSwitch,
   type OfferKey,
@@ -103,6 +105,7 @@ const JUMP_LINKS = [
   { title: "Visitors who came back", label: "Came back" },
   { title: "Sales forecast", label: "Forecast" },
   { title: "Customers", label: "Customers" },
+  { title: "After the sale", label: "After the sale" },
   { title: "Fyxx Rewards", label: "Rewards" },
   { title: "Carts", label: "Carts" },
   { title: "Most added to cart", label: "Most added" },
@@ -193,6 +196,7 @@ function OverviewPage() {
 
       <SalesForecastSection />
       <CustomersSection />
+      <AfterSaleSection />
       <RewardsSection />
 
       <CartsSection />
@@ -1045,6 +1049,233 @@ function CustomerList({
         </table>
       )}
     </Panel>
+  );
+}
+
+const SEGMENTS: Array<{ key: CohortRow["segment"]; label: string; note: string }> = [
+  { key: "new", label: "New", note: "first order on Fyxx Friday" },
+  { key: "reactivated", label: "Reactivated", note: "back after 6+ months" },
+  { key: "retained", label: "Retained", note: "regulars, for comparison" },
+];
+const WINDOWS = [
+  { key: "d30", days: 30, label: "30 days" },
+  { key: "d60", days: 60, label: "60 days" },
+  { key: "d90", days: 90, label: "90 days" },
+  { key: "d180", days: 180, label: "6 months" },
+  { key: "d365", days: 365, label: "1 year" },
+] as const;
+
+/**
+ * "After the sale": the Fyxx Friday 2026 buyers (frozen list, bf_cohort) and
+ * what they did next: came back within 30/60/90/180/365 days, spend and margin
+ * since, against Fyxx Friday 2025's buyers and what the sale cost.
+ */
+function AfterSaleSection() {
+  const fn = useServerFn(getCohortReport);
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["admin-cohort"],
+    queryFn: () => fn(),
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+  const jod3 = (v: number) =>
+    v.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+  return (
+    <Section
+      title="After the sale"
+      intro="Everyone who bought on Fyxx Friday 2026, followed from the day after: did they come back, and what have they spent since. Every channel, the shop included. Updated every night."
+    >
+      {error ? (
+        <ErrorBox error={error} />
+      ) : isLoading || !data ? (
+        <Loading />
+      ) : data.ff26.length === 0 ? (
+        <Note>The list of Fyxx Friday customers isn&apos;t set up yet.</Note>
+      ) : (
+        (() => {
+          const by = (rows: CohortRow[], k: CohortRow["segment"]) =>
+            rows.find((r) => r.segment === k);
+          const saleEnd = Date.parse(data.ff26[0]!.saleEnd);
+          const daysSince = Math.max(0, Math.floor((Date.now() - saleEnd) / 86_400_000));
+          const won = ["new", "reactivated"] as const;
+          const wonMargin = won.reduce((t, k) => t + (by(data.ff26, k)?.margin ?? 0), 0);
+          const wonSpend = won.reduce((t, k) => t + (by(data.ff26, k)?.spend ?? 0), 0);
+          const cost = data.cost.metaAds + data.cost.flyers + data.cost.gifts;
+          const paid = cost > 0 ? Math.min(100, (wonMargin / cost) * 100) : 0;
+          const weeks = Array.from(
+            { length: Math.max(1, ...data.weeks.map((w) => w.week)) },
+            (_, i) => {
+              const wk = i + 1;
+              const of = (k: string) =>
+                data.weeks.find((w) => w.week === wk && w.segment === k)?.spend ?? 0;
+              return {
+                week: `W${wk}`,
+                New: of("new"),
+                Reactivated: of("reactivated"),
+                Retained: of("retained"),
+              };
+            },
+          );
+          return (
+            <div className="space-y-3">
+              <div className="grid gap-3 lg:grid-cols-3">
+                <StatCard
+                  label="Days since Fyxx Friday"
+                  value={count(daysSince)}
+                  sub={
+                    data.updatedAt
+                      ? `Orders checked ${fmtDate(data.updatedAt)}`
+                      : "Orders not checked yet"
+                  }
+                />
+                <StatCard
+                  label="New + reactivated: spent since"
+                  value={formatJod(wonSpend)}
+                  sub={`Margin ${formatJod(wonMargin)}`}
+                />
+                <Panel>
+                  <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
+                    Paid back
+                  </p>
+                  <p className="mt-1 font-display text-2xl tabular-nums">{Math.round(paid)}%</p>
+                  <div className="mt-1 h-2 overflow-hidden rounded-full bg-foreground/10">
+                    <span className="block h-full bg-ff-red" style={{ width: `${paid}%` }} />
+                  </div>
+                  <p className="mt-1 text-xs leading-snug text-muted-foreground">
+                    Margin from new and reactivated customers since the sale, against what the sale
+                    cost: {formatJod(cost)} (Meta ads {jod3(data.cost.metaAds)}, flyers{" "}
+                    {jod3(data.cost.flyers)}, free gifts {jod3(data.cost.gifts)}).
+                  </p>
+                </Panel>
+              </div>
+              <Panel className="overflow-x-auto">
+                <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
+                  Came back to order again
+                </p>
+                <table className="mt-2 w-full min-w-[640px] text-xs">
+                  <thead>
+                    <tr className="text-left text-muted-foreground">
+                      <th className="pb-1 font-normal">Group</th>
+                      {WINDOWS.map((w) => (
+                        <th key={w.key} className="pb-1 text-right font-normal">
+                          {w.label}
+                        </th>
+                      ))}
+                      <th className="pb-1 text-right font-normal">Orders since</th>
+                      <th className="pb-1 text-right font-normal">Spent since (JOD)</th>
+                      <th className="pb-1 text-right font-normal">Per customer</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {SEGMENTS.map((sg) => {
+                      const r = by(data.ff26, sg.key);
+                      const ly = by(data.ff25, sg.key);
+                      if (!r) return null;
+                      return (
+                        <tr key={sg.key} className="border-t border-border/60 align-top">
+                          <td className="py-1.5 pr-2">
+                            {sg.label} ({count(r.customers)})
+                            <span className="block text-[10px] text-muted-foreground">
+                              {sg.note}
+                              {sg.key === "new" && r.oldAccount > 0
+                                ? `; ${count(r.oldAccount)} had an old account`
+                                : ""}
+                            </span>
+                          </td>
+                          {WINDOWS.map((w) => {
+                            const reached = daysSince >= w.days;
+                            const v = r.back[w.key];
+                            return (
+                              <td key={w.key} className="py-1.5 text-right tabular-nums">
+                                {v > 0 || reached ? (
+                                  <>
+                                    {share(v, r.customers) || "0%"}
+                                    <span className="block text-[10px] text-muted-foreground">
+                                      {count(v)}
+                                      {!reached ? " so far" : ""}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span className="text-muted-foreground">not yet</span>
+                                )}
+                                {ly && ly.customers > 0 && (
+                                  <span className="block text-[10px] text-foreground/40">
+                                    2025: {share(ly.back[w.key], ly.customers) || "0%"}
+                                  </span>
+                                )}
+                              </td>
+                            );
+                          })}
+                          <td className="py-1.5 text-right tabular-nums">{count(r.orders)}</td>
+                          <td className="py-1.5 text-right tabular-nums">
+                            {jod3(r.spend)}
+                            {r.costedNet > 0 && (
+                              <span className="block text-[10px] text-muted-foreground">
+                                margin {jod3(r.margin)}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-1.5 text-right tabular-nums">
+                            {r.customers > 0 ? jod3(r.spend / r.customers) : "–"}
+                            {ly && ly.customers > 0 && (
+                              <span className="block text-[10px] text-foreground/40">
+                                2025 after a year: {jod3(ly.spend / ly.customers)}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Came back = ordered again within that many days of Fyxx Friday (any channel).
+                  &quot;Not yet&quot; until that many days have passed. Grey: Fyxx Friday
+                  2025&apos;s buyers over the same time (their spend is their full year after).
+                </p>
+              </Panel>
+              {data.weeks.length > 0 && (
+                <Panel>
+                  <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
+                    Spent per week after the sale (JOD)
+                  </p>
+                  <div className="mt-3 h-52">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={weeks} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+                        <CartesianGrid
+                          vertical={false}
+                          stroke="currentColor"
+                          strokeOpacity={0.08}
+                        />
+                        <XAxis dataKey="week" tick={{ fontSize: 10 }} tickLine={false} />
+                        <YAxis tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
+                        <Tooltip formatter={(v) => formatJod(Number(v))} />
+                        <Legend wrapperStyle={{ fontSize: 11 }} />
+                        <Bar dataKey="New" stackId="a" fill="var(--ff-red)" />
+                        <Bar dataKey="Reactivated" stackId="a" fill="#f59e0b" />
+                        <Bar
+                          dataKey="Retained"
+                          stackId="a"
+                          fill="var(--ff-burgundy)"
+                          fillOpacity={0.35}
+                          radius={[2, 2, 0, 0]}
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </Panel>
+              )}
+              <p className="text-xs text-muted-foreground">
+                The list of customers is fixed: 2026 buyers of 27 Nov (tags FF26_NEW_CUSTOMER,
+                FF26_REACTIVATED). Walk-ins (Cash &amp; Carry) can&apos;t be followed. Shop sales
+                count when the till order has the customer on it. Margin uses today&apos;s Odoo
+                costs.
+              </p>
+            </div>
+          );
+        })()
+      )}
+    </Section>
   );
 }
 
