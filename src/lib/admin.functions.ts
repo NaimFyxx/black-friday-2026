@@ -729,7 +729,14 @@ export type CustomersDay = {
   createdBought: number;
   sleepers: CustomerRow[];
   comebacks: CustomerRow[];
-  inStore: { orders: number; newCustomers: number; noCustomer: number } | null;
+  inStore: {
+    orders: number;
+    newCustomers: number;
+    noCustomer: number;
+    noCustomerTotal: number;
+  } | null;
+  /** Online orders with no real customer (walk-in placeholder or none). */
+  noCustomer: { orders: number; total: number } | null;
 };
 function toCustomers(raw: unknown): CustomersDay | null {
   const r = raw as Record<string, unknown> | undefined;
@@ -776,7 +783,11 @@ function toCustomers(raw: unknown): CustomersDay | null {
           orders: n(st["orders"]),
           newCustomers: n(st["newCustomers"]),
           noCustomer: n(st["noCustomer"]),
+          noCustomerTotal: n(st["noCustomerTotal"]),
         }
+      : null,
+    noCustomer: r["noCustomer"]
+      ? { orders: n(obj(r["noCustomer"])["orders"]), total: n(obj(r["noCustomer"])["total"]) }
       : null,
   };
 }

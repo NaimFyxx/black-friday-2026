@@ -805,16 +805,44 @@ function CustomersSection() {
               dayLabel="Away for"
             />
           </div>
+          {(c.noCustomer || c.inStore) && (
+            <Panel>
+              <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
+                Walk-ins with no name (Cash &amp; Carry, draft orders with no customer)
+              </p>
+              <div className="mt-2 grid grid-cols-3 gap-3 text-sm">
+                <WalkIn
+                  label="Online and staff"
+                  orders={c.noCustomer?.orders ?? 0}
+                  total={c.noCustomer?.total ?? 0}
+                  lyOrders={ly?.noCustomer?.orders}
+                />
+                <WalkIn
+                  label="Shop"
+                  orders={c.inStore?.noCustomer ?? 0}
+                  total={c.inStore?.noCustomerTotal ?? 0}
+                  lyOrders={ly?.inStore?.noCustomer}
+                />
+                <WalkIn
+                  label="Total"
+                  orders={(c.noCustomer?.orders ?? 0) + (c.inStore?.noCustomer ?? 0)}
+                  total={(c.noCustomer?.total ?? 0) + (c.inStore?.noCustomerTotal ?? 0)}
+                  lyOrders={
+                    ly ? (ly.noCustomer?.orders ?? 0) + (ly.inStore?.noCustomer ?? 0) : undefined
+                  }
+                />
+              </div>
+              <p className="mt-2 text-xs text-muted-foreground">
+                Not counted as new or returning: we don&apos;t know who they are.
+              </p>
+            </Panel>
+          )}
           <p className="text-xs text-muted-foreground">
             {count(c.moreThanOneOrder)} customers ordered more than once today.
             {c.inStore
               ? ` Shop (Retail and Dine-In): ${count(c.inStore.orders)} orders, ${count(
                   c.inStore.newCustomers,
-                )} from first-time customers${
-                  c.inStore.noCustomer > 0
-                    ? `, ${count(c.inStore.noCustomer)} with no customer`
-                    : ""
-                }.`
+                )} from first-time customers.`
               : ""}{" "}
             Accounts created counts every new Shopify customer today, also ones made by staff or at
             the till. Grey numbers are Fyxx Friday 2025.
@@ -822,6 +850,29 @@ function CustomersSection() {
         </div>
       )}
     </Section>
+  );
+}
+
+function WalkIn({
+  label,
+  orders,
+  total,
+  lyOrders,
+}: {
+  label: string;
+  orders: number;
+  total: number;
+  lyOrders: number | undefined;
+}) {
+  return (
+    <div>
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className="font-display text-xl tabular-nums">{count(orders)} orders</p>
+      <p className="text-xs text-muted-foreground tabular-nums">
+        {formatJod(total)}
+        {lyOrders !== undefined ? `. 2025: ${count(lyOrders)}` : ""}
+      </p>
+    </div>
   );
 }
 
