@@ -993,3 +993,4 @@ Owner approved the bf_events change.
   - New read-only bf-admin action day_customers: buyers in a range with Shopify customer id, name, first order, type (online, staff and shop via Odoo Connector copies).
   - Shopify tags added 28 Nov (Naim asked): FF26_NEW_CUSTOMER on the 56 new buyers of 27 Nov (47 online and staff, 9 shop); FF26_FIRST_ORDER_OLD_ACCOUNT on the 8 of them whose account existed before the day.
   - Hours chart: Orders / Money (JOD) toggle, with JOD per hour, per minute, busiest hour and 2025.
+  - Shopify tag FF26_REACTIVATED added 28 Nov on the 25 reactivated buyers of 27 Nov (23 online and staff, 2 shop).
