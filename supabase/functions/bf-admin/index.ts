@@ -389,12 +389,23 @@ async function loadWalkIns(): Promise<(name: unknown) => boolean> {
   const names = (Array.isArray(data?.value) ? data.value : []).map((x: unknown) =>
     String(x).trim().toLowerCase(),
   );
-  return (name: unknown) =>
-    names.includes(
-      String(name ?? "")
-        .trim()
-        .toLowerCase(),
-    );
+  // Entries starting "re:" are patterns, e.g. "re:^(table|terrace) ?\\d+$" (POS tables).
+  const patterns = names
+    .filter((x: string) => x.startsWith("re:"))
+    .map((x: string) => {
+      try {
+        return new RegExp(x.slice(3), "i");
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean) as RegExp[];
+  return (name: unknown) => {
+    const v = String(name ?? "")
+      .trim()
+      .toLowerCase();
+    return names.includes(v) || patterns.some((re) => re.test(v));
+  };
 }
 
 /** A staff account in Shopify (tag CUSTOMER_INTERNAL or INTERNAL_EMPLOYEE). */
