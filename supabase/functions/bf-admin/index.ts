@@ -583,13 +583,14 @@ const CUSTOMERS_CREATED = `
  * Customers section: unique Shopify buyers, new (first order ever) vs
  * returning, how old new buyers' accounts are, how long returning buyers had
  * been away, accounts created in the range and how many of them bought.
- * In-store (Odoo POS) is counted by order, not by person (Odoo contacts).
+ * Online only (website, app, staff orders); the shop (Retail + Dine-In) is
+ * counted by order, as Odoo POS has its own contacts.
  */
 async function customerSummary(
   since: string,
   until: string,
   buyers: Map<string, Buyer>,
-  odoo: { retail: Bucket; dineIn: Bucket } | null,
+  shop: { retail: Bucket; dineIn: Bucket },
 ) {
   const start = Date.parse(since);
   const end = Date.parse(until);
@@ -608,13 +609,11 @@ async function customerSummary(
     createdBought: 0,
     sleepers: [] as Array<{ order: string; channel: string; accountDays: number; total: number }>,
     comebacks: [] as Array<{ order: string; channel: string; awayDays: number; total: number }>,
-    inStore: odoo
-      ? {
-          orders: odoo.retail.orders + odoo.dineIn.orders,
-          newCustomers: odoo.retail.newCustomers + odoo.dineIn.newCustomers,
-          noCustomer: odoo.retail.noCustomer + odoo.dineIn.noCustomer,
-        }
-      : null,
+    inStore: {
+      orders: shop.retail.orders + shop.dineIn.orders,
+      newCustomers: shop.retail.newCustomers + shop.dineIn.newCustomers,
+      noCustomer: shop.retail.noCustomer + shop.dineIn.noCustomer,
+    },
   };
   for (const b of buyers.values()) {
     out.buyers += 1;
@@ -870,7 +869,8 @@ async function daySales(since: string, until: string) {
       // Shopify are left out (they would count the same till sales twice).
       if (useOdoo && isOdooConnector(o)) continue;
       items.push(...orderItems);
-      if (o.customer) {
+      // Online buyers only (website, app, staff); the shop is counted by order.
+      if (o.customer && channelOf(o) !== "inStore") {
         const c = buyers.get(o.customer.id) ?? {
           createdAt: o.customer.createdAt,
           isNew: false,
@@ -918,7 +918,10 @@ async function daySales(since: string, until: string) {
   };
   for (const k of Object.keys(channels)) round(channels[k]);
   round(fridaySite);
-  const customers = await customerSummary(since, until, buyers, odoo);
+  const customers = await customerSummary(since, until, buyers, {
+    retail: channels.inStore,
+    dineIn: channels.dineIn,
+  });
   return {
     status: "ok",
     customers,
