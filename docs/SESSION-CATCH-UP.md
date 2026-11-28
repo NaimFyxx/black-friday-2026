@@ -994,3 +994,10 @@ Owner approved the bf_events change.
   - Shopify tags added 28 Nov (Naim asked): FF26_NEW_CUSTOMER on the 56 new buyers of 27 Nov (47 online and staff, 9 shop); FF26_FIRST_ORDER_OLD_ACCOUNT on the 8 of them whose account existed before the day.
   - Hours chart: Orders / Money (JOD) toggle, with JOD per hour, per minute, busiest hour and 2025.
   - Shopify tag FF26_REACTIVATED added 28 Nov on the 25 reactivated buyers of 27 Nov (23 online and staff, 2 shop).
+- 28 Nov (late): "After the sale" section on /admin (option A: on this dashboard, can move to Pulse later).
+  - Tables bf_cohort (frozen buyers per sale: cohort ff26 = 27 Nov 2026, ff25 = 28 Nov 2025; segment new / retained / reactivated, old_account) and bf_cohort_orders (their orders after the sale; RLS on, service role only). RPCs bf_cohort_report(cohort), bf_cohort_weeks(cohort).
+  - bf-admin actions: cohort_build (from day_customers, frozen), cohort_refresh (scan of recent orders with margin, looks back 3 days from the last run; state in bf_settings cohort_refresh_ff26), cohort_refresh_totals (old group: each customer's orders in the year after, totals only).
+  - pg_cron job bf-cohort-refresh, daily 00:17 UTC: cohort_refresh for ff26.
+  - Staff accounts (tags CUSTOMER_INTERNAL, INTERNAL_EMPLOYEE) no longer count as customers anywhere. Walk-in list takes "re:" patterns; POS tables and terraces ("Table 13", "Terrace 7") added.
+  - Groups: 2026 = 251 (56 new, 25 reactivated, 170 retained); 2025 = 102 (11 new, 5 reactivated, 86 retained).
+  - forecast_costs.gifts = 1300.827 (free gifts cost) for the "Paid back" box.
