@@ -1254,35 +1254,63 @@ function HoursChart({
   saleStart: string;
   now: string;
 }) {
+  // Orders or money (JOD), per hour and per minute.
+  const [metric, setMetric] = useState<"orders" | "total">("orders");
+  const isMoney = metric === "total";
+  const val = (x: HourCount) => x[metric];
   // Average pace since the sale opened (10:00), today and over the same hours last year.
   const startHour = ammanNowHour(saleStart);
   const end = Math.min(Date.parse(now), Date.parse(saleStart) + (24 - startHour) * 3_600_000);
   const hoursOpen = Math.max((end - Date.parse(saleStart)) / 3_600_000, 0);
   const sinceStart = (list: HourCount[], upTo: number) =>
-    list.slice(startHour, upTo + 1).reduce((t, x) => t + x.orders, 0);
-  const todayOrders = thisYear ? sinceStart(thisYear, 23) : 0;
-  const perHour = hoursOpen > 0 ? todayOrders / hoursOpen : null;
+    list.slice(startHour, upTo + 1).reduce((t, x) => t + val(x), 0);
+  const today = thisYear ? sinceStart(thisYear, 23) : 0;
+  const perHour = hoursOpen > 0 ? today / hoursOpen : null;
   const lyPerHour = sinceStart(lastYear, 23) / (24 - startHour);
-  const peak = thisYear ? Math.max(...thisYear.slice(startHour).map((x) => x.orders)) : 0;
+  const peak = thisYear ? Math.max(...thisYear.slice(startHour).map(val)) : 0;
   const fmt1 = (v: number) => v.toLocaleString("en-US", { maximumFractionDigits: 1 });
+  const jod = (v: number) =>
+    v.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+  const big = (v: number) => (isMoney ? jod(v) : fmt1(v));
+  const perMin = (v: number) => (isMoney ? jod(v / 60) : (v / 60).toFixed(2));
+  const unit = isMoney ? "JOD" : "orders";
   const every = (ph: number) => (ph > 0 ? `one every ${fmt1(60 / ph)} min` : "");
   const rows = lastYear.map((ly, h) => ({
     hour: `${String(h).padStart(2, "0")}:00`,
     // Hours still to come today stay empty rather than showing 0.
-    y2026: thisYear && (nowHour === null || h <= nowHour) ? thisYear[h]!.orders : null,
-    y2025: ly.orders,
+    y2026: thisYear && (nowHour === null || h <= nowHour) ? val(thisYear[h]!) : null,
+    y2025: val(ly),
+    o2026: thisYear ? thisYear[h]!.orders : null,
+    o2025: ly.orders,
     s2026: thisYear ? thisYear[h]!.total : null,
     s2025: ly.total,
   }));
   const busiest = thisYear
-    ? thisYear.reduce((best, x, h) => (x.orders > thisYear[best]!.orders ? h : best), 0)
+    ? thisYear.reduce((best, x, h) => (val(x) > val(thisYear[best]!) ? h : best), 0)
     : null;
+  const tab = (key: "orders" | "total", label: string) => (
+    <button
+      type="button"
+      onClick={() => setMetric(key)}
+      className={`rounded-full px-2.5 py-0.5 text-xs ${
+        metric === key ? "bg-foreground text-background" : "text-muted-foreground"
+      }`}
+    >
+      {label}
+    </button>
+  );
   return (
     <Panel className="lg:col-span-2">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
-          Orders per hour
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
+            {isMoney ? "Sales per hour" : "Orders per hour"}
+          </p>
+          <span className="flex rounded-full border border-border p-0.5">
+            {tab("orders", "Orders")}
+            {tab("total", "Money (JOD)")}
+          </span>
+        </div>
         {busiest !== null && thisYear && thisYear[busiest]!.orders > 0 && (
           <p className="text-xs text-muted-foreground">
             Busiest hour today: {String(busiest).padStart(2, "0")}:00 with{" "}
@@ -1293,36 +1321,41 @@ function HoursChart({
       <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div>
           <p className="font-display text-2xl tabular-nums">
-            {perHour !== null ? fmt1(perHour) : "–"}
+            {perHour !== null ? big(perHour) : "–"}
           </p>
           <p className="text-xs text-muted-foreground">
-            orders per hour since {String(startHour).padStart(2, "0")}:00
+            {unit} per hour since {String(startHour).padStart(2, "0")}:00
           </p>
         </div>
         <div>
           <p className="font-display text-2xl tabular-nums">
-            {perHour !== null ? (perHour / 60).toFixed(2) : "–"}
+            {perHour !== null ? perMin(perHour) : "–"}
           </p>
           <p className="text-xs text-muted-foreground">
-            orders per minute{perHour ? ` (${every(perHour)})` : ""}
-          </p>
-        </div>
-        <div>
-          <p className="font-display text-2xl tabular-nums">{peak || "–"}</p>
-          <p className="text-xs text-muted-foreground">
-            in the busiest hour{peak ? ` (${(peak / 60).toFixed(2)} per minute)` : ""}
+            {unit} per minute{!isMoney && perHour ? ` (${every(perHour)})` : ""}
           </p>
         </div>
         <div>
-          <p className="font-display text-2xl tabular-nums text-foreground/50">{fmt1(lyPerHour)}</p>
+          <p className="font-display text-2xl tabular-nums">{peak ? big(peak) : "–"}</p>
           <p className="text-xs text-muted-foreground">
-            orders per hour in 2025 ({String(startHour).padStart(2, "0")}:00 to midnight)
+            in the busiest hour{peak ? ` (${perMin(peak)} per minute)` : ""}
+          </p>
+        </div>
+        <div>
+          <p className="font-display text-2xl tabular-nums text-foreground/50">{big(lyPerHour)}</p>
+          <p className="text-xs text-muted-foreground">
+            {unit} per hour in 2025 ({String(startHour).padStart(2, "0")}:00 to midnight,{" "}
+            {perMin(lyPerHour)} per minute)
           </p>
         </div>
       </div>
       <div className="mt-3 h-56">
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={rows} margin={{ top: 4, right: 8, bottom: 0, left: -20 }} barGap={1}>
+          <BarChart
+            data={rows}
+            margin={{ top: 4, right: 8, bottom: 0, left: isMoney ? 0 : -20 }}
+            barGap={1}
+          >
             <CartesianGrid vertical={false} stroke="currentColor" strokeOpacity={0.08} />
             <XAxis dataKey="hour" tick={{ fontSize: 10 }} interval={1} tickLine={false} />
             <YAxis
@@ -1330,13 +1363,19 @@ function HoursChart({
               tick={{ fontSize: 10 }}
               tickLine={false}
               axisLine={false}
+              tickFormatter={(v: number) => (isMoney ? v.toLocaleString("en-US") : String(v))}
             />
             <Tooltip
               cursor={{ fillOpacity: 0.06 }}
-              formatter={(v, name, item) => {
+              formatter={(_v, name, item) => {
                 const p = item?.payload as (typeof rows)[number] | undefined;
-                const sales = name === "2026 (today)" ? p?.s2026 : p?.s2025;
-                return [`${v} orders${sales != null ? `, ${formatJod(sales)}` : ""}`, name];
+                const y = name === "2026 (today)";
+                const orders = y ? p?.o2026 : p?.o2025;
+                const sales = y ? p?.s2026 : p?.s2025;
+                return [
+                  `${orders ?? 0} orders${sales != null ? `, ${formatJod(sales)}` : ""}`,
+                  name,
+                ];
               }}
             />
             <Legend wrapperStyle={{ fontSize: 11 }} />
@@ -1352,8 +1391,9 @@ function HoursChart({
         </ResponsiveContainer>
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
-        Amman time, every channel (online, app, staff orders and both Odoo tills). Grey: Fyxx Friday
-        2025 (28 Nov 2025). Hover a bar for the sales.
+        Amman time, every channel (online, app, staff orders and both Odoo tills), whole order
+        totals incl. Dine-In. Grey: Fyxx Friday 2025 (28 Nov 2025). Hover a bar for orders and
+        sales.
       </p>
     </Panel>
   );

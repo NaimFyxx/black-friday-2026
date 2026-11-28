@@ -600,6 +600,8 @@ function channelOf(o: {
 }
 
 type Buyer = {
+  id: string;
+  name: string;
   createdAt: string;
   isNew: boolean;
   lastBefore: string | null;
@@ -620,6 +622,15 @@ const CUSTOMERS_CREATED = `
  * Online only (website, app, staff orders); the shop (Retail + Dine-In) is
  * counted by order, as Odoo POS has its own contacts.
  */
+const REACTIVATED_DAYS = 180;
+function customerType(b: Buyer, start: number): "new" | "retained" | "reactivated" {
+  if (b.isNew) return "new";
+  if (!b.lastBefore) return "retained";
+  return (start - Date.parse(b.lastBefore)) / 86_400_000 >= REACTIVATED_DAYS
+    ? "reactivated"
+    : "retained";
+}
+
 async function customerSummary(
   since: string,
   until: string,
@@ -640,6 +651,13 @@ async function customerSummary(
     moreThanOneOrder: 0,
     newByAccountAge: { createdToday: 0, under30Days: 0, under1Year: 0, over1Year: 0 },
     returningByGap: { under3Months: 0, under1Year: 0, over1Year: 0, sameDayOnly: 0 },
+    // Customer types: new (first order ever), retained (ordered in the last
+    // 6 months), reactivated (last order 6 months or more before the day).
+    types: {
+      new: { buyers: 0, total: 0 },
+      retained: { buyers: 0, total: 0 },
+      reactivated: { buyers: 0, total: 0 },
+    },
     created: null as number | null,
     createdBought: 0,
     sleepers: [] as Array<{ order: string; channel: string; accountDays: number; total: number }>,
@@ -661,6 +679,9 @@ async function customerSummary(
     if (b.orders > 1) out.moreThanOneOrder += 1;
     const made = Date.parse(b.createdAt);
     if (made >= start && made < end) out.createdBought += 1;
+    const type = customerType(b, start);
+    out.types[type].buyers += 1;
+    out.types[type].total += b.total;
     if (b.isNew) {
       out.newBuyers += 1;
       out.newTotal += b.total;
@@ -697,6 +718,7 @@ async function customerSummary(
       }
     }
   }
+  for (const t of Object.values(out.types)) t.total = r3(t.total);
   out.newTotal = r3(out.newTotal);
   out.returningTotal = r3(out.returningTotal);
   out.sleepers.sort((a, b) => b.accountDays - a.accountDays).splice(25);
@@ -717,7 +739,7 @@ async function customerSummary(
  * Channels: website, app (Digital = both), inStore (Point of Sale), staff
  * (draft orders and orders made in the Shopify phone app), other.
  */
-async function daySales(since: string, until: string) {
+async function daySales(since: string, until: string, wantList = false) {
   const q = `created_at:>='${since}' AND created_at:<'${until}'`;
   const sum = bucket();
   const channels: Record<string, Bucket> = {
@@ -913,11 +935,12 @@ async function daySales(since: string, until: string) {
       }
       // With Odoo POS read directly, the copies the Odoo Connector puts in
       // Shopify are left out (they would count the same till sales twice).
-      if (useOdoo && isOdooConnector(o)) continue;
-      items.push(...orderItems);
       // Online buyers only (website, app, staff); the shop is counted by order.
-      if (o.customer && channelOf(o) !== "inStore") {
+      // The tagging list (wantList) takes shop customers too (Odoo Connector copies).
+      if (o.customer && (wantList || channelOf(o) !== "inStore")) {
         const c = buyers.get(o.customer.id) ?? {
+          id: o.customer.id,
+          name: o.customer.displayName ?? "",
           createdAt: o.customer.createdAt,
           isNew: false,
           lastBefore: o.customer.before?.nodes?.[0]?.createdAt ?? null,
@@ -931,6 +954,8 @@ async function daySales(since: string, until: string) {
         if (one.newCustomers) c.isNew = true;
         buyers.set(o.customer.id, c);
       }
+      if (useOdoo && isOdooConnector(o)) continue;
+      items.push(...orderItems);
       const orderTotal = one.total;
       if (pos && dinePaid > 0) {
         // Sales split by line value; the order counts where most of its value is.
@@ -970,6 +995,20 @@ async function daySales(since: string, until: string) {
   round(fridaySite);
   const online = bucket();
   for (const k of ["website", "app", "staff", "other"]) add(online, channels[k]);
+  if (wantList) {
+    return {
+      status: "ok",
+      buyers: [...buyers.values()].map((b) => ({
+        id: b.id,
+        name: b.name,
+        order: b.order,
+        channel: b.channel,
+        type: customerType(b, Date.parse(since)),
+        accountCreated: b.createdAt,
+        lastBefore: b.lastBefore,
+      })),
+    };
+  }
   const customers = await customerSummary(
     since,
     until,
@@ -1181,6 +1220,23 @@ Deno.serve(async (req) => {
     } catch (e) {
       console.error("[bf-admin]", String((e as Error).message));
       return json({ status: "error", message: String((e as Error).message).slice(0, 300) });
+    }
+  }
+
+  // Read only: the Shopify customers who bought in the range (online and staff
+  // orders), with their type (new, retained, reactivated). For tagging.
+  if (body.action === "day_customers") {
+    if (!isIso(body.since) || !isIso(body.until)) return json({ error: "Bad range" }, 400);
+    try {
+      return json(
+        await daySales(
+          new Date(body.since).toISOString(),
+          new Date(body.until).toISOString(),
+          true,
+        ),
+      );
+    } catch (e) {
+      return json({ status: "error", message: String((e as Error).message).slice(0, 200) });
     }
   }
 
