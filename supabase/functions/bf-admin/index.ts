@@ -206,7 +206,7 @@ async function siteOrders(since: string, until: string) {
 }
 
 const DAY_SALES_QUERY = `
-  query bfDaySales($q: String!, $after: String) {
+  query bfDaySales($q: String!, $after: String, $before: String!) {
     orders(first: 50, after: $after, query: $q, sortKey: CREATED_AT) {
       pageInfo { hasNextPage endCursor }
       nodes {
@@ -216,7 +216,13 @@ const DAY_SALES_QUERY = `
         currentTotalPriceSet { shopMoney { amount } }
         totalTipReceivedSet { shopMoney { amount } }
         customAttributes { key value }
-        customer { id orders(first: 1, sortKey: CREATED_AT) { nodes { id } } }
+        customer {
+          id createdAt numberOfOrders
+          first: orders(first: 5, sortKey: CREATED_AT) { nodes { id cancelledAt } }
+          before: orders(first: 1, sortKey: CREATED_AT, reverse: true, query: $before) {
+            nodes { createdAt }
+          }
+        }
         lineItems(first: 60) {
           nodes {
             quantity currentQuantity isGiftCard sku title vendor
@@ -559,6 +565,113 @@ function channelOf(o: {
   return "other";
 }
 
+type Buyer = {
+  createdAt: string;
+  isNew: boolean;
+  lastBefore: string | null;
+  orders: number;
+  total: number;
+  channel: string;
+  order: string;
+};
+
+const CUSTOMERS_CREATED = `
+  query bfCustomersCreated($q: String!) { customersCount(query: $q, limit: null) { count } }
+`;
+
+/**
+ * Customers section: unique Shopify buyers, new (first order ever) vs
+ * returning, how old new buyers' accounts are, how long returning buyers had
+ * been away, accounts created in the range and how many of them bought.
+ * In-store (Odoo POS) is counted by order, not by person (Odoo contacts).
+ */
+async function customerSummary(
+  since: string,
+  until: string,
+  buyers: Map<string, Buyer>,
+  odoo: { retail: Bucket; dineIn: Bucket } | null,
+) {
+  const start = Date.parse(since);
+  const end = Date.parse(until);
+  const DAY = 86_400_000;
+  const ageDays = (iso: string | null) => (iso ? (start - Date.parse(iso)) / DAY : null);
+  const out = {
+    buyers: 0,
+    newBuyers: 0,
+    returningBuyers: 0,
+    newTotal: 0,
+    returningTotal: 0,
+    moreThanOneOrder: 0,
+    newByAccountAge: { createdToday: 0, under30Days: 0, under1Year: 0, over1Year: 0 },
+    returningByGap: { under3Months: 0, under1Year: 0, over1Year: 0, sameDayOnly: 0 },
+    created: null as number | null,
+    createdBought: 0,
+    sleepers: [] as Array<{ order: string; channel: string; accountDays: number; total: number }>,
+    comebacks: [] as Array<{ order: string; channel: string; awayDays: number; total: number }>,
+    inStore: odoo
+      ? {
+          orders: odoo.retail.orders + odoo.dineIn.orders,
+          newCustomers: odoo.retail.newCustomers + odoo.dineIn.newCustomers,
+          noCustomer: odoo.retail.noCustomer + odoo.dineIn.noCustomer,
+        }
+      : null,
+  };
+  for (const b of buyers.values()) {
+    out.buyers += 1;
+    if (b.orders > 1) out.moreThanOneOrder += 1;
+    const made = Date.parse(b.createdAt);
+    if (made >= start && made < end) out.createdBought += 1;
+    if (b.isNew) {
+      out.newBuyers += 1;
+      out.newTotal += b.total;
+      const a = ageDays(b.createdAt) ?? 0;
+      const g = out.newByAccountAge;
+      if (a <= 0) g.createdToday += 1;
+      else if (a < 30) g.under30Days += 1;
+      else if (a < 365) g.under1Year += 1;
+      else g.over1Year += 1;
+      if (a >= 365) {
+        out.sleepers.push({
+          order: b.order,
+          channel: b.channel,
+          accountDays: Math.floor(a),
+          total: r3(b.total),
+        });
+      }
+    } else {
+      out.returningBuyers += 1;
+      out.returningTotal += b.total;
+      const away = ageDays(b.lastBefore);
+      const g = out.returningByGap;
+      if (away === null) g.sameDayOnly += 1;
+      else if (away < 91) g.under3Months += 1;
+      else if (away < 365) g.under1Year += 1;
+      else g.over1Year += 1;
+      if (away !== null && away >= 365) {
+        out.comebacks.push({
+          order: b.order,
+          channel: b.channel,
+          awayDays: Math.floor(away),
+          total: r3(b.total),
+        });
+      }
+    }
+  }
+  out.newTotal = r3(out.newTotal);
+  out.returningTotal = r3(out.returningTotal);
+  out.sleepers.sort((a, b) => b.accountDays - a.accountDays).splice(25);
+  out.comebacks.sort((a, b) => b.awayDays - a.awayDays).splice(25);
+  try {
+    const d = await gql(CUSTOMERS_CREATED, {
+      q: `created_at:>='${since}' AND created_at:<'${until}'`,
+    });
+    out.created = d.customersCount?.count ?? null;
+  } catch (e) {
+    console.error("[bf-admin] customers created", String((e as Error).message).slice(0, 200));
+  }
+  return out;
+}
+
 /**
  * All orders in the range (every channel), for the sales forecast on /admin.
  * Channels: website, app (Digital = both), inStore (Point of Sale), staff
@@ -652,10 +765,12 @@ async function daySales(since: string, until: string) {
     add(sum, odoo.retail);
     add(sum, odoo.dineIn);
   }
+  // Shopify customers who bought in the range (for the Customers section).
+  const buyers = new Map<string, Buyer>();
   let after: string | null = null;
   for (let p = 0; p < MAX_PAGES * 5; p++) {
     // deno-lint-ignore no-explicit-any
-    const d: any = await gql(DAY_SALES_QUERY, { q, after });
+    const d: any = await gql(DAY_SALES_QUERY, { q, after, before: `created_at:<'${since}'` });
     for (const o of d.orders.nodes) {
       if (o.test) continue;
       if (o.cancelledAt) {
@@ -686,8 +801,11 @@ async function daySales(since: string, until: string) {
         one.memberTotal = one.total;
       }
       // New customer: this order is the first order on their Shopify customer.
+      // (Cancelled orders don't count: the first order that wasn't cancelled.)
+      // deno-lint-ignore no-explicit-any
+      const firstId = o.customer?.first?.nodes?.find((x: any) => !x.cancelledAt)?.id;
       if (!o.customer) one.noCustomer = 1;
-      else if (o.customer.orders?.nodes?.[0]?.id === o.id) one.newCustomers = 1;
+      else if (firstId === o.id) one.newCustomers = 1;
       // Free gifts given with this order: their cost comes off the margin.
       const giftCost = giftCostOf.get(o.name);
       if (giftCost !== undefined) {
@@ -752,6 +870,21 @@ async function daySales(since: string, until: string) {
       // Shopify are left out (they would count the same till sales twice).
       if (useOdoo && isOdooConnector(o)) continue;
       items.push(...orderItems);
+      if (o.customer) {
+        const c = buyers.get(o.customer.id) ?? {
+          createdAt: o.customer.createdAt,
+          isNew: false,
+          lastBefore: o.customer.before?.nodes?.[0]?.createdAt ?? null,
+          orders: 0,
+          total: 0,
+          channel: channelOf(o),
+          order: o.name,
+        };
+        c.orders += 1;
+        c.total += one.total;
+        if (one.newCustomers) c.isNew = true;
+        buyers.set(o.customer.id, c);
+      }
       const orderTotal = one.total;
       if (pos && dinePaid > 0) {
         // Sales split by line value; the order counts where most of its value is.
@@ -785,8 +918,10 @@ async function daySales(since: string, until: string) {
   };
   for (const k of Object.keys(channels)) round(channels[k]);
   round(fridaySite);
+  const customers = await customerSummary(since, until, buyers, odoo);
   return {
     status: "ok",
+    customers,
     costsLoaded: costs !== null,
     inStoreSource: useOdoo ? "odoo_pos" : "shopify",
     odooTills,
