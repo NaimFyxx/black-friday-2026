@@ -743,6 +743,7 @@ function CustomersSection() {
               }${ly?.created !== null && ly?.created !== undefined ? `. 2025: ${count(ly.created)} created, ${count(ly.createdBought)} bought` : ""}`}
             />
           </div>
+          {c.types && <CustomerTypes now={c.types} was={ly?.types ?? null} />}
           <div className="grid gap-3 lg:grid-cols-2">
             <Panel>
               <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
@@ -850,6 +851,85 @@ function CustomersSection() {
         </div>
       )}
     </Section>
+  );
+}
+
+type Types = NonNullable<CustomersDay["types"]>;
+const TYPE_ROWS: Array<{ key: keyof Types; label: string; note: string; color: string }> = [
+  { key: "new", label: "New", note: "first order ever", color: "bg-ff-red" },
+  {
+    key: "retained",
+    label: "Retained",
+    note: "also ordered in the 6 months before",
+    color: "bg-[var(--ff-burgundy)]",
+  },
+  {
+    key: "reactivated",
+    label: "Reactivated",
+    note: "back after 6 months or more",
+    color: "bg-amber-500",
+  },
+];
+
+/** New vs retained vs reactivated buyers, with the return rate, against 2025. */
+function CustomerTypes({ now, was }: { now: Types; was: Types | null }) {
+  const sum = (t: Types) => t.new.buyers + t.retained.buyers + t.reactivated.buyers;
+  const total = sum(now);
+  const lyTotal = was ? sum(was) : 0;
+  const returnRate = (t: Types, all: number) =>
+    all > 0 ? Math.round(((t.retained.buyers + t.reactivated.buyers) / all) * 100) : 0;
+  return (
+    <Panel>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
+          New vs retained vs reactivated
+        </p>
+        <p className="text-sm">
+          Return rate{" "}
+          <span className="font-display text-xl tabular-nums">{returnRate(now, total)}%</span>
+          {was && lyTotal > 0 && (
+            <span className="ml-1 text-xs text-muted-foreground">
+              (2025: {returnRate(was, lyTotal)}%)
+            </span>
+          )}
+        </p>
+      </div>
+      <div className="mt-3 flex h-3 overflow-hidden rounded-full bg-foreground/10">
+        {TYPE_ROWS.map((r) => (
+          <span
+            key={r.key}
+            className={r.color}
+            style={{ width: `${total > 0 ? (now[r.key].buyers / total) * 100 : 0}%` }}
+          />
+        ))}
+      </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-3">
+        {TYPE_ROWS.map((r) => (
+          <div key={r.key}>
+            <p className="flex items-center gap-1.5 text-xs">
+              <span className={`inline-block size-2 rounded-full ${r.color}`} />
+              {r.label}
+              <span className="text-muted-foreground">({r.note})</span>
+            </p>
+            <p className="font-display text-xl tabular-nums">
+              {count(now[r.key].buyers)}{" "}
+              <span className="text-sm text-muted-foreground">
+                {share(now[r.key].buyers, total)}
+              </span>
+            </p>
+            <p className="text-xs text-muted-foreground tabular-nums">
+              {formatJod(now[r.key].total)}
+              {now[r.key].buyers > 0 && `, ${formatJod(now[r.key].total / now[r.key].buyers)} each`}
+              {was && `. 2025: ${count(was[r.key].buyers)} (${share(was[r.key].buyers, lyTotal)})`}
+            </p>
+          </div>
+        ))}
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Return rate = buyers who had ordered before (retained + reactivated). Online and staff
+        orders; walk-ins and the shop left out.
+      </p>
+    </Panel>
   );
 }
 

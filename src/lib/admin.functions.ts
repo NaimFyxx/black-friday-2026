@@ -737,6 +737,8 @@ export type CustomersDay = {
   } | null;
   /** Online orders with no real customer (walk-in placeholder or none). */
   noCustomer: { orders: number; total: number } | null;
+  /** New (first order), retained (ordered in the last 6 months), reactivated (6+ months away). */
+  types: Record<"new" | "retained" | "reactivated", { buyers: number; total: number }> | null;
 };
 function toCustomers(raw: unknown): CustomersDay | null {
   const r = raw as Record<string, unknown> | undefined;
@@ -785,6 +787,16 @@ function toCustomers(raw: unknown): CustomersDay | null {
           noCustomer: n(st["noCustomer"]),
           noCustomerTotal: n(st["noCustomerTotal"]),
         }
+      : null,
+    types: r["types"]
+      ? (() => {
+          const t = obj(r["types"]);
+          const one = (k: string) => ({
+            buyers: n(obj(t[k])["buyers"]),
+            total: n(obj(t[k])["total"]),
+          });
+          return { new: one("new"), retained: one("retained"), reactivated: one("reactivated") };
+        })()
       : null,
     noCustomer: r["noCustomer"]
       ? { orders: n(obj(r["noCustomer"])["orders"]), total: n(obj(r["noCustomer"])["total"]) }
