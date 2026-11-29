@@ -444,7 +444,7 @@ function Report({ r }: { r: CampaignReport }) {
           value={mNow ? fmtMoney(mNow.influencedRevenue) : "–"}
           sub={
             mNow
-              ? `${fmtPct(mNow.influencedRevenue, mNow.revenue)} of online sales${mBefore ? ` · ${changeText(mNow.influencedRevenue, mBefore.influencedRevenue)}` : ""}`
+              ? `${fmtNum(mNow.influencedOrders)} orders, ${fmtPct(mNow.influencedRevenue, mNow.revenue)} of online sales (without tax)${mBefore ? ` · ${changeText(mNow.influencedRevenue, mBefore.influencedRevenue)}` : ""}`
               : "not available"
           }
         />
@@ -458,17 +458,15 @@ function Report({ r }: { r: CampaignReport }) {
           }
         />
         <Stat
-          label="Meta in the shopper's journey"
-          value={
-            meta?.purchaseValueJod != null
-              ? fmtMoney(meta.purchaseValueJod)
-              : metaEmpty
-                ? "No ads"
-                : "–"
-          }
+          label="Meta ads (paid)"
+          value={mNow ? fmtMoney(mNow.metaPaid.revenue) : metaEmpty ? "No ads" : "–"}
           sub={
-            meta
-              ? `Orders where Meta appeared in the shopper's journey (Meta's count, incl. people who only saw an ad). Not return on ad spend. Spent ${fmtMoney(meta.spendJod ?? meta.spend)}`
+            mNow
+              ? `${fmtNum(mNow.metaPaid.orders)} orders${
+                  meta?.spendJod
+                    ? ` from ${fmtMoney(meta.spendJod)} spent, ${(mNow.metaPaid.revenue / meta.spendJod).toFixed(1)}x back`
+                    : ""
+                } · organic Instagram & Facebook apart: ${fmtMoney(mNow.metaOrganic.revenue)} (${fmtNum(mNow.metaOrganic.orders)} orders)`
               : "not available"
           }
         />
@@ -686,7 +684,7 @@ function Report({ r }: { r: CampaignReport }) {
       )}
 
       {/* Meta */}
-      <H2 intro="Facebook and Instagram ads: what was spent, clicks, and the orders where Meta appeared in the shopper's journey (Meta's own count, including people who only saw an ad). This is not a return on ad spend.">
+      <H2 intro="Facebook and Instagram ads: what was spent, and the orders that came from the ads (Pulse's attribution). Organic Instagram and Facebook (link in bio, stories) are shown apart.">
         Facebook & Instagram ads (Meta)
       </H2>
       {metaEmpty ? (
@@ -698,7 +696,7 @@ function Report({ r }: { r: CampaignReport }) {
       ) : (
         <>
           <Table
-            head={["Campaign", "Spent", "Clicks", "Orders (Meta's count)", "Sales in journey"]}
+            head={["Campaign", "Spent", "Clicks", "Purchases Meta reports", "Value Meta reports"]}
             rows={meta!.campaigns.map((c) => [
               c.name,
               fmtMoney(c.spend, meta!.currency),
@@ -709,10 +707,20 @@ function Report({ r }: { r: CampaignReport }) {
           />
           {meta!.spendJod != null && (
             <p className="mt-1.5 text-[11px] text-muted-foreground">
-              Spent in total about {fmtMoney(meta!.spendJod)} · orders where Meta appeared in the
-              shopper&apos;s journey, by Meta&apos;s count: {fmtNum(meta!.purchases)} worth about{" "}
-              {fmtMoney(meta!.purchaseValueJod ?? 0)}. Pulse will add a clicked-ad figure later;
-              until then this is not a return on ad spend.
+              Spent in total about {fmtMoney(meta!.spendJod)}.{" "}
+              {mNow && (
+                <>
+                  Orders that came from the ads: {fmtNum(mNow.metaPaid.orders)} worth{" "}
+                  {fmtMoney(mNow.metaPaid.revenue)} (without tax)
+                  {meta!.spendJod
+                    ? `, ${(mNow.metaPaid.revenue / meta!.spendJod).toFixed(1)}x the spend`
+                    : ""}
+                  . Organic Instagram and Facebook, not from ads: {fmtNum(mNow.metaOrganic.orders)}{" "}
+                  orders worth {fmtMoney(mNow.metaOrganic.revenue)}.{" "}
+                </>
+              )}
+              The columns on the right are Meta&apos;s own count, which includes people who only saw
+              an ad, so they are not used for the return.
             </p>
           )}
         </>

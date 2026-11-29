@@ -291,6 +291,11 @@ type InfluenceRow = {
   ga_medium: string | null;
   visit_source: string | null;
   visit_medium: string | null;
+  /** 'paid' = Meta ads, 'organic' = Instagram / Facebook without ads, null = no Meta. */
+  meta_kind: string | null;
+  /** The shopper did something: clicked an email or push, came with a real
+   *  campaign tag or used a marketing code, on a customer channel. */
+  influenced_strict: boolean | null;
 };
 
 async function loadInfluence(client: Loose, r: Range): Promise<InfluenceRow[]> {
@@ -331,13 +336,25 @@ function topBuckets(
 }
 
 function influenceSummary(rows: InfluenceRow[]) {
-  const infl = rows.filter((r) => r.influenced);
+  // "Helped by marketing" = Pulse's influenced_strict (not a bare email open,
+  // not staff drafts or the till, not points vouchers).
+  const infl = rows.filter((r) => r.influenced_strict === true);
+  const anyTrace = rows.filter((r) => r.influenced);
   const sum = (rs: InfluenceRow[]) => rs.reduce((t, r) => t + n(r.net_jod), 0);
+  const paid = rows.filter((r) => r.meta_kind === "paid");
+  const organic = rows.filter((r) => r.meta_kind === "organic");
   return {
     orders: rows.length,
     revenue: sum(rows),
     influencedOrders: infl.length,
     influencedRevenue: sum(infl),
+    /** Any marketing trace at all, bare email opens included (not the headline). */
+    anyTraceOrders: anyTrace.length,
+    anyTraceRevenue: sum(anyTrace),
+    /** Orders that came from Meta ads (Pulse meta_kind = 'paid'). */
+    metaPaid: { orders: paid.length, revenue: sum(paid) },
+    /** Instagram / Facebook without ads: link in bio, stories, referrals. Never added to paid. */
+    metaOrganic: { orders: organic.length, revenue: sum(organic) },
     byReason: topBuckets(infl, (r) => r.main_reason ?? "Other", 12),
     byChannel: topBuckets(rows, (r) => r.channel, 12),
     topKlaviyoMessages: topBuckets(infl, (r) => r.klaviyo_message, 10),
@@ -724,8 +741,8 @@ export async function buildCampaignReport(client: Loose, requested: Range, withA
     notes: [
       `Sales by channel are Shopify's own "Total sales" (as in Shopify Analytics, after discounts, returns and cancellations, with tax). The shop till comes from Odoo (Retail and Dine-In). Shopify's "Odoo Connector" channel holds copies of some till sales, so it is shown but left out of "All Fyxx sales".`,
       "Website = friday.myfyxx.com (Lovable) + myfyxx.com (Online Store). Staff orders = Shopify iPhone + draft orders.",
-      `Meta spend is in the ad account's currency; JOD figures use 1 USD = ${USD_TO_JOD} JOD. Meta's sales figure counts orders where Meta appeared in the shopper's journey (including people who only saw an ad), so it is not a return on ad spend.`,
-      "Marketing-influenced revenue uses Pulse's attribution: each order is credited to one main reason (Klaviyo message, marketing code, Google Analytics marketing source or Shopify visit source).",
+      `Meta spend is in the ad account's currency; JOD figures use 1 USD = ${USD_TO_JOD} JOD. Paid Meta revenue = orders Pulse marks as coming from Meta ads (sales without tax); organic Instagram and Facebook are shown apart and never added to the paid return.`,
+      "Helped by marketing uses Pulse's strict attribution: the shopper clicked an email or push, came with a real campaign tag or used a marketing code, on a customer channel. Bare email opens, staff draft orders, the shop till, receipts and other transactional messages, and Fyxx Rewards points vouchers don't count. Each order is credited to one main reason.",
     ],
   };
 
@@ -783,17 +800,25 @@ function factsForAi(r: ReportCore): Record<string, unknown> {
         : { not_available: r.store.reason },
     marketing_influenced_revenue: { now: sec(r.marketing.now), before: sec(r.marketing.before) },
     klaviyo_emails_and_sms: sec(r.klaviyo),
-    meta_ads: meta
-      ? round({
-          spend: meta["spend"],
-          spend_currency: meta["currency"],
-          spend_jod: meta["spendJod"],
-          clicks: meta["clicks"],
-          sales_where_meta_appeared_in_the_journey_jod: meta["purchaseValueJod"],
-          what_that_sales_figure_means:
-            "Meta's own count of orders where Meta appeared somewhere in the shopper's journey (including people who only saw an ad). NOT a return on ad spend; do not divide it by spend or call it ROAS.",
-        })
-      : sec(r.meta),
+    meta_ads: (() => {
+      const m =
+        r.marketing.now.status === "ok"
+          ? (r.marketing.now.data as ReturnType<typeof influenceSummary>)
+          : null;
+      const spendJod = meta ? (meta["spendJod"] as number | null) : null;
+      return round({
+        spend_jod: spendJod,
+        clicks: meta ? meta["clicks"] : null,
+        paid_meta_orders: m?.metaPaid.orders ?? null,
+        paid_meta_revenue_jod_net: m?.metaPaid.revenue ?? null,
+        return_on_paid_meta:
+          m && spendJod ? Math.round((m.metaPaid.revenue / spendJod) * 10) / 10 : null,
+        organic_instagram_facebook_orders: m?.metaOrganic.orders ?? null,
+        organic_instagram_facebook_revenue_jod_net: m?.metaOrganic.revenue ?? null,
+        rules:
+          "Paid Meta = orders Pulse marks meta_kind 'paid'. Organic Instagram/Facebook is separate and is never added to the paid return. Meta's own purchase count (in Ads Manager) includes people who only saw an ad; do not use it as a return.",
+      });
+    })(),
     black_friday_site: sec(r.site),
     products_on_site: sec(r.products),
     tracking_status: {
