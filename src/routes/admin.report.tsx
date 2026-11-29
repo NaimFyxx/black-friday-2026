@@ -41,6 +41,21 @@ function changeText(now: number, before: number | undefined | null): string | un
   return `${pct >= 0 ? "+" : ""}${pct.toFixed(0)}% vs before`;
 }
 
+/** Open / click rate: "no data" when Klaviyo has none; small rates keep 2 decimals. */
+function rateText(v: number | null): string {
+  if (v === null) return "no data";
+  const p = v * 100;
+  return `${p < 1 ? p.toFixed(2) : p.toFixed(1)}%`;
+}
+
+/** "+12%" / "-8%" against before; "–" when there is nothing to compare. */
+function pctText(now: number, before: number | null | undefined): string {
+  if (before === null || before === undefined) return "not comparable";
+  if (!before) return now ? "new" : "–";
+  const p = ((now - before) / before) * 100;
+  return `${p >= 0 ? "+" : ""}${p.toFixed(0)}%`;
+}
+
 /** "2026-10-27" -> "27 Oct" */
 function shortDay(day: string): string {
   const d = new Date(`${day}T12:00:00Z`);
@@ -367,6 +382,7 @@ function Markdown({ text }: { text: string }) {
 
 function Report({ r }: { r: CampaignReport }) {
   const store = r.store.status === "ok" ? r.store.data : null;
+  const sales = r.sales.status === "ok" ? r.sales.data : null;
   const mNow = r.marketing.now.status === "ok" ? r.marketing.now.data : null;
   const mBefore = r.marketing.before.status === "ok" ? r.marketing.before.data : null;
   const meta = r.meta.status === "ok" ? r.meta.data : null;
@@ -374,8 +390,6 @@ function Report({ r }: { r: CampaignReport }) {
   const site = r.site.status === "ok" ? r.site.data : null;
   const prods = r.products.status === "ok" ? r.products.data : null;
   const cmp = r.comparison;
-  const posBeforeMissing =
-    !!store?.previous.pos && store.previous.pos.days < store.previous.pos.expectedDays;
   const siteEmpty = !site || (site.totals.visits === 0 && site.totals.orders === 0);
   const metaEmpty = !meta || meta.campaigns.length === 0;
 
@@ -395,13 +409,23 @@ function Report({ r }: { r: CampaignReport }) {
             : fmtRange({ since: r.period.since, until: r.period.until })}
         </h1>
         <p className="mt-1 text-xs text-muted-foreground">
-          {r.isCampaignPeriod
-            ? `${fmtRange({ since: r.period.since, until: r.period.until })} · `
-            : "Test / normal period, not the campaign · "}
-          {r.period.days} days, compared with the {r.period.days} days before (
-          {fmtRange({ since: r.previousPeriod.since, until: r.previousPeriod.until })}) · Generated{" "}
-          {fmtDate(r.generatedAt, true)}
+          {r.isCampaignPeriod ? "" : "Test / normal period, not the campaign · "}
+          {r.period.running
+            ? `${shortDay(r.period.from)} to today, ${r.period.daysSoFar} ${
+                r.period.daysSoFar === 1 ? "day" : "days"
+              } so far (the period runs to ${shortDay(r.requested.to)}). Numbers cover the ${
+                r.period.days
+              } full days ${shortDay(r.period.from)} to ${shortDay(r.period.to)}`
+            : `${shortDay(r.period.from)} to ${shortDay(r.period.to)}, ${r.period.days} days`}
+          , compared with the {r.period.days} days before ({shortDay(r.previousPeriod.from)} to{" "}
+          {shortDay(r.previousPeriod.to)}) · Generated {fmtDate(r.generatedAt, true)}
         </p>
+        {sales?.today && (
+          <p className="text-xs text-muted-foreground">
+            Today so far (not in the numbers below): {fmtMoney(sales.today.revenue)} from{" "}
+            {fmtNum(sales.today.orders)} Shopify orders.
+          </p>
+        )}
       </header>
 
       {/* Headline numbers */}
@@ -434,11 +458,17 @@ function Report({ r }: { r: CampaignReport }) {
           }
         />
         <Stat
-          label="Facebook & Instagram ads"
-          value={meta?.roas != null ? `${meta.roas.toFixed(1)}x back` : metaEmpty ? "No ads" : "–"}
+          label="Meta in the shopper's journey"
+          value={
+            meta?.purchaseValueJod != null
+              ? fmtMoney(meta.purchaseValueJod)
+              : metaEmpty
+                ? "No ads"
+                : "–"
+          }
           sub={
             meta
-              ? `${fmtMoney(meta.spend, meta.currency)} spent${meta.roas != null ? `, sales ${meta.roas.toFixed(1)} times that` : ""}`
+              ? `Orders where Meta appeared in the shopper's journey (Meta's count, incl. people who only saw an ad). Not return on ad spend. Spent ${fmtMoney(meta.spendJod ?? meta.spend)}`
               : "not available"
           }
         />
@@ -454,10 +484,7 @@ function Report({ r }: { r: CampaignReport }) {
       </div>
       {cmp && !cmp.likeForLike && (
         <p className="mt-1.5 text-[11px] text-muted-foreground">
-          * Shop (POS) sales are only recorded from 19 Oct 2026, so the days before have none. To
-          compare like with like, &quot;All Fyxx sales&quot; here is website + app + draft orders.
-          Shop sales this time:{" "}
-          {fmtMoney(store?.current.channels.find((c) => c.channel === "POS (Odoo)")?.revenue ?? 0)}.
+          * {cmp.basis}. Shop till this time: {fmtMoney(sales?.current.pos.revenue ?? 0)}.
         </p>
       )}
 
@@ -479,33 +506,97 @@ function Report({ r }: { r: CampaignReport }) {
       ) : null}
 
       {/* Whole store */}
-      <H2 intro="Where all Fyxx orders were placed, compared with the days before. Shows whether the campaign lifted sales everywhere.">
+      <H2 intro="Where all Fyxx orders were placed, compared with the same number of days before. Website is the Friday site and myfyxx.com together, because shoppers moved from one to the other.">
         Sales by channel
       </H2>
-      {store ? (
+      {sales ? (
         <>
           <Table
-            head={["Channel", "Orders", "Sales", "Share", "Sales before"]}
-            rows={store.current.channels.map((c) => {
-              const b = store.previous.channels.find((x) => x.channel === c.channel);
-              const isPos = c.channel === "POS (Odoo)";
-              return [
-                describeChannel(c.channel),
-                c.orders.toLocaleString(),
-                fmtMoney(c.revenue),
-                fmtPct(c.revenue, store.current.revenue),
-                isPos && posBeforeMissing ? "no data" : b ? fmtMoney(b.revenue) : "–",
-              ];
-            })}
+            head={["Channel", "Orders", "Sales", "Share", "Sales before", "Change"]}
+            rows={[
+              ...sales.current.groups
+                .filter((g) => g.key !== "shopCopies")
+                .flatMap((g) => {
+                  const b = sales.previous.groups.find((x) => x.key === g.key);
+                  const main: ReactNode[] = [
+                    <strong key={g.key}>{g.label}</strong>,
+                    fmtNum(g.orders),
+                    fmtMoney(g.revenue),
+                    fmtPct(g.revenue, sales.current.allSales.revenue),
+                    fmtMoney(b?.revenue ?? 0),
+                    pctText(g.revenue, b?.revenue ?? 0),
+                  ];
+                  const parts: ReactNode[][] =
+                    g.parts.length > 1
+                      ? g.parts.map((p) => {
+                          const bp = b?.parts.find((x) => x.channel === p.channel);
+                          return [
+                            <span key={p.channel} className="pl-4 text-muted-foreground">
+                              {p.channel}
+                            </span>,
+                            fmtNum(p.orders),
+                            fmtMoney(p.revenue),
+                            "",
+                            fmtMoney(bp?.revenue ?? 0),
+                            "",
+                          ];
+                        })
+                      : [];
+                  return [main, ...parts];
+                }),
+              [
+                <strong key="pos">Shop till (Odoo, Retail + Dine-In)</strong>,
+                fmtNum(sales.current.pos.orders),
+                fmtMoney(sales.current.pos.revenue),
+                fmtPct(sales.current.pos.revenue, sales.current.allSales.revenue),
+                sales.posComparable ? fmtMoney(sales.previous.pos.revenue) : "not comparable",
+                sales.posComparable
+                  ? pctText(sales.current.pos.revenue, sales.previous.pos.revenue)
+                  : "–",
+              ],
+              [
+                <strong key="all">All Fyxx sales</strong>,
+                fmtNum(sales.current.allSales.orders),
+                <strong key="allv">{fmtMoney(sales.current.allSales.revenue)}</strong>,
+                "100%",
+                sales.posComparable ? fmtMoney(sales.previous.allSales.revenue) : "not comparable",
+                sales.posComparable
+                  ? pctText(sales.current.allSales.revenue, sales.previous.allSales.revenue)
+                  : "–",
+              ],
+              ...sales.current.groups
+                .filter((g) => g.key === "shopCopies")
+                .map((g) => [
+                  <span key="copies" className="text-muted-foreground">
+                    Odoo Connector (copies of till sales, not counted again)
+                  </span>,
+                  fmtNum(g.orders),
+                  fmtMoney(g.revenue),
+                  "",
+                  fmtMoney(sales.previous.groups.find((x) => x.key === g.key)?.revenue ?? 0),
+                  "",
+                ]),
+            ]}
           />
           <p className="mt-1.5 text-[11px] text-muted-foreground">
-            {fmtNum(store.current.orders)} orders, average {fmtMoney(store.current.aov)} ·{" "}
-            {fmtNum(store.current.newCustomers)} new and {fmtNum(store.current.returningCustomers)}{" "}
-            returning online customers (before: {fmtNum(store.previous.newCustomers)} new).
+            Shopify total, every channel as in Shopify Analytics:{" "}
+            {fmtMoney(sales.current.shopifyTotal.revenue)} from{" "}
+            {fmtNum(sales.current.shopifyTotal.orders)} orders (before:{" "}
+            {fmtMoney(sales.previous.shopifyTotal.revenue)} from{" "}
+            {fmtNum(sales.previous.shopifyTotal.orders)}).
+            {sales.source === "pulse"
+              ? " Shopify's own figures were not available, so these come from Pulse's copy of the orders (iPhone and draft orders together)."
+              : ""}
+            {!sales.posComparable
+              ? ` Shop till not compared: ${r.comparison?.basis ?? "days missing"}.`
+              : ""}
+            {store
+              ? ` ${fmtNum(store.current.newCustomers)} new and ${fmtNum(store.current.returningCustomers)} returning online customers (before: ${fmtNum(store.previous.newCustomers)} new).`
+              : ""}
           </p>
         </>
       ) : (
-        <Muted>Store sales not available{why(r.store)}.</Muted>
+        <Muted>Sales not available{why(r.sales)}.</Muted>
       )}
 
       {/* Marketing */}
@@ -567,24 +658,35 @@ function Report({ r }: { r: CampaignReport }) {
         Emails & SMS (Klaviyo)
       </H2>
       {kl ? (
-        <Table
-          head={["Message", "Sent on", "Sent to", "Opened", "Clicked", "Orders", "Sales"]}
-          rows={kl.campaigns.map((c) => [
-            `${c.name}${c.channel && c.channel !== "email" ? ` (${c.channel})` : ""}`,
-            shortDay(c.sentOn),
-            fmtNum(c.sent),
-            `${(c.openRate * 100).toFixed(1)}%`,
-            `${(c.clickRate * 100).toFixed(2)}%`,
-            fmtNum(c.orders),
-            fmtMoney(c.revenue),
-          ])}
-        />
+        <>
+          <Table
+            head={["Message", "Sent on", "Sent to", "Opened", "Clicked", "Orders", "Sales"]}
+            rows={kl.campaigns.map((c) => [
+              `${c.name}${c.channel && c.channel !== "email" ? ` (${c.channel})` : ""}${
+                /path b/i.test(c.name) ? " †" : ""
+              }`,
+              shortDay(c.sentOn),
+              fmtNum(c.sent),
+              rateText(c.openRate),
+              rateText(c.clickRate),
+              fmtNum(c.orders),
+              fmtMoney(c.revenue),
+            ])}
+          />
+          {kl.campaigns.some((c) => /path b/i.test(c.name)) && (
+            <p className="mt-1.5 text-[11px] text-muted-foreground">
+              † Path B went to subscribers who had not opened an email in 90 days, so its low open
+              rate is real (checked in Klaviyo), not missing data. &quot;No data&quot; means Klaviyo
+              has no figure yet.
+            </p>
+          )}
+        </>
       ) : (
         <Muted>Klaviyo not available{why(r.klaviyo)}.</Muted>
       )}
 
       {/* Meta */}
-      <H2 intro="Facebook and Instagram ads: what was spent and what Meta says came back. 3.0x back means sales of 3 for every 1 spent.">
+      <H2 intro="Facebook and Instagram ads: what was spent, clicks, and the orders where Meta appeared in the shopper's journey (Meta's own count, including people who only saw an ad). This is not a return on ad spend.">
         Facebook & Instagram ads (Meta)
       </H2>
       {metaEmpty ? (
@@ -596,20 +698,21 @@ function Report({ r }: { r: CampaignReport }) {
       ) : (
         <>
           <Table
-            head={["Campaign", "Spent", "Clicks", "Orders", "Sales", "Back per 1 spent"]}
+            head={["Campaign", "Spent", "Clicks", "Orders (Meta's count)", "Sales in journey"]}
             rows={meta!.campaigns.map((c) => [
               c.name,
               fmtMoney(c.spend, meta!.currency),
               fmtNum(c.clicks),
               fmtNum(c.purchases),
               fmtMoney(c.purchase_value, meta!.currency),
-              c.roas != null ? `${c.roas.toFixed(1)}x` : "–",
             ])}
           />
           {meta!.spendJod != null && (
             <p className="mt-1.5 text-[11px] text-muted-foreground">
-              Spent in total about {fmtMoney(meta!.spendJod)} · sales Meta counts from the ads about{" "}
-              {fmtMoney(meta!.purchaseValueJod ?? 0)} ({fmtNum(meta!.purchases)} orders).
+              Spent in total about {fmtMoney(meta!.spendJod)} · orders where Meta appeared in the
+              shopper&apos;s journey, by Meta&apos;s count: {fmtNum(meta!.purchases)} worth about{" "}
+              {fmtMoney(meta!.purchaseValueJod ?? 0)}. Pulse will add a clicked-ad figure later;
+              until then this is not a return on ad spend.
             </p>
           )}
         </>
