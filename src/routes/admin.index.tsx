@@ -774,6 +774,7 @@ function CustomersSection() {
                   ["Over a year ago", c.newByAccountAge.over1Year, ly?.newByAccountAge.over1Year],
                 ]}
               />
+              <AccountActivation />
             </Panel>
             <Panel>
               <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
@@ -1079,6 +1080,55 @@ function TierBreakdown() {
         moved them up shows their new tier. Spent = Shopify&apos;s Total sales for 27 Nov.
       </p>
     </Panel>
+  );
+}
+
+/** Under "New customers: when they made their account": who activated their Shopify account on the day. */
+function AccountActivation() {
+  const fn = useServerFn(getCohortReport);
+  const { data } = useQuery({
+    queryKey: ["admin-cohort"],
+    queryFn: () => fn(),
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+  const a = data?.activation.ff26;
+  if (!a) return null;
+  const ly = data?.activation.ff25 ?? null;
+  const notYet = a.newCustomers - a.activated;
+  return (
+    <div className="mt-3 space-y-1 border-t border-border/60 pt-2 text-xs">
+      <p className="flex flex-wrap justify-between gap-2">
+        <span>Activated their account on Fyxx Friday</span>
+        <span className="tabular-nums">
+          {count(a.activated)} of {count(a.newCustomers)}
+          <span className="ml-1 text-muted-foreground">{share(a.activated, a.newCustomers)}</span>
+          {ly && (
+            <span className="ml-1 text-foreground/40">
+              ({count(ly.activated)} of {count(ly.newCustomers)})
+            </span>
+          )}
+        </span>
+      </p>
+      <p className="flex flex-wrap justify-between gap-2">
+        <span>Not activated</span>
+        <span className="tabular-nums">
+          {count(notYet)}
+          {ly && (
+            <span className="ml-1 text-foreground/40">
+              ({count(ly.newCustomers - ly.activated)})
+            </span>
+          )}
+        </span>
+      </p>
+      <p className="text-[11px] leading-snug text-muted-foreground">
+        Not activated: {count(a.neverActivated)} checked out without an account, {count(a.invited)}{" "}
+        invited but not accepted, {count(a.activatedBefore)} had activated before the day. Activated
+        = Shopify account state ENABLED. Shopify gives no activation date, so the day is when the
+        account was created with a password, or a Fyxx Rewards sign-up on the Friday site that day
+        (matched to the order by visitor).
+      </p>
+    </div>
   );
 }
 

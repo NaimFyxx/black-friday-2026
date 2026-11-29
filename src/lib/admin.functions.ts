@@ -1709,6 +1709,13 @@ export type CohortRow = {
   costedNet: number;
   saleEnd: string;
 };
+export type CohortActivation = {
+  newCustomers: number;
+  activated: number;
+  invited: number;
+  activatedBefore: number;
+  neverActivated: number;
+};
 export type CohortReport = {
   ff26: CohortRow[];
   ff25: CohortRow[];
@@ -1730,6 +1737,8 @@ export type CohortReport = {
     spend: number;
     checkedAt: string | null;
   }>;
+  /** New online customers who activated their Shopify account on the sale day (2026 and 2025). */
+  activation: Record<"ff26" | "ff25", CohortActivation | null>;
   /** What Fyxx Friday 2026 cost: Meta ads, flyers, free gifts (bf_settings.forecast_costs). */
   cost: { metaAds: number; flyers: number; gifts: number };
 };
@@ -1767,6 +1776,20 @@ export const getCohortReport = createServerFn({ method: "GET" }).handler(
     if (we) throw new Error(we.message);
     const { data: t, error: te } = await client.rpc("bf_cohort_tiers", { p_cohort: "ff26" });
     if (te) throw new Error(te.message);
+    const activationOf = async (cohort: string): Promise<CohortActivation | null> => {
+      const { data, error } = await client.rpc("bf_cohort_activation", { p_cohort: cohort });
+      if (error) throw new Error(error.message);
+      const r = ((data as Record<string, unknown>[] | null) ?? [])[0];
+      if (!r || !n(r["new_customers"])) return null;
+      return {
+        newCustomers: n(r["new_customers"]),
+        activated: n(r["activated"]),
+        invited: n(r["invited"]),
+        activatedBefore: n(r["activated_before"]),
+        neverActivated: n(r["never_activated"]),
+      };
+    };
+    const [act26, act25] = await Promise.all([activationOf("ff26"), activationOf("ff25")]);
     const { data: cfg } = await client
       .from("bf_settings")
       .select("key, value")
@@ -1786,6 +1809,7 @@ export const getCohortReport = createServerFn({ method: "GET" }).handler(
         spend: n(r["spend"]),
         margin: n(r["margin"]),
       })),
+      activation: { ff26: act26, ff25: act25 },
       tiers: ((t as Record<string, unknown>[] | null) ?? []).map((r) => ({
         tier: String(r["tier"]),
         customers: n(r["customers"]),
