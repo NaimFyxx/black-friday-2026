@@ -1001,3 +1001,11 @@ Owner approved the bf_events change.
   - Staff accounts (tags CUSTOMER_INTERNAL, INTERNAL_EMPLOYEE) no longer count as customers anywhere. Walk-in list takes "re:" patterns; POS tables and terraces ("Table 13", "Terrace 7") added.
   - Groups: 2026 = 251 (56 new, 25 reactivated, 170 retained); 2025 = 102 (11 new, 5 reactivated, 86 retained).
   - forecast_costs.gifts = 1300.827 (free gifts cost) for the "Paid back" box.
+- 29 Nov: campaign report (/admin/report) logic fixed (report.server.ts, admin.report.tsx only).
+  - Period cut at today: a running period covers whole days up to yesterday, compared with the same number of days right before; today so far shown apart. Header says "Nov 20 to today, N days so far".
+  - Sales by channel from Shopify's own Total sales (new read-only bf-admin action shopify_sales, ShopifyQL); fallback to Pulse's shopify_orders if that fails or the range isn't whole Amman days. Groups: Mobile app, Website (Lovable + Online Store), Staff orders (iPhone + Draft), Odoo Connector shown but not counted again, shop till from pos_sync_days.
+  - Shop till data exists from 27 Feb 2026 (the old "from 19 Oct" note was wrong). Shop till compared only when both periods have every day; footnote and summary use the same basis text.
+  - Klaviyo: rates computed from opened/clicked over delivered; "no data" when missing. Path B lows are real (checked in Klaviyo 29 Nov: went to subscribers not engaged in 90 days).
+  - Meta card relabelled "Meta in the shopper's journey"; no ROAS until Pulse ships a clicked-ad figure.
+  - AI facts: no cutting channels on one period, no claims against footnotes, Website as one figure.
+  - bf-admin was not redeployed by Lovable after commit 8d6d925 (shopify_sales "Unknown action" at 29 Nov); until it is, the report uses the Pulse fallback.
