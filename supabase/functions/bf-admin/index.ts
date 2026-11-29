@@ -1463,39 +1463,6 @@ Deno.serve(async (req) => {
     }
   }
 
-  // Read only: Shopify's own "Total sales" and orders by sales channel for whole
-  // Amman days (ShopifyQL, the same numbers as Shopify Analytics). For the
-  // campaign report. from / to: YYYY-MM-DD, both included.
-  if (body.action === "shopify_sales") {
-    const day = /^\d{4}-\d{2}-\d{2}$/;
-    if (!day.test(String(body.from)) || !day.test(String(body.to))) {
-      return json({ error: "Bad range" }, 400);
-    }
-    try {
-      const d = await gql(
-        `query bfSales($q: String!) {
-          shopifyqlQuery(query: $q) { tableData { columns { name } rows } parseErrors }
-        }`,
-        {
-          q: `FROM sales SHOW total_sales, orders GROUP BY sales_channel SINCE ${body.from} UNTIL ${body.to}`,
-        },
-      );
-      const r = d.shopifyqlQuery;
-      if (r?.parseErrors?.length) {
-        return json({ status: "error", message: JSON.stringify(r.parseErrors).slice(0, 200) });
-      }
-      // deno-lint-ignore no-explicit-any
-      const rows = (r?.tableData?.rows ?? []).map((x: any) => ({
-        channel: String(x.sales_channel ?? ""),
-        total: Number(x.total_sales) || 0,
-        orders: Number(x.orders) || 0,
-      }));
-      return json({ status: "ok", rows });
-    } catch (e) {
-      return json({ status: "error", message: String((e as Error).message).slice(0, 300) });
-    }
-  }
-
   // Customer groups after the sale (see cohortBuild / cohortRefresh).
   if (
     body.action === "cohort_build" ||

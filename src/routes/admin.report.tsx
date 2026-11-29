@@ -449,11 +449,11 @@ function Report({ r }: { r: CampaignReport }) {
           }
         />
         <Stat
-          label="Email & SMS"
-          value={kl ? fmtMoney(kl.totals.revenue) : "–"}
+          label="Email & SMS (Klaviyo's count)"
+          value={kl ? `${fmtMoney(kl.totals.revenue)}` : "–"}
           sub={
             kl
-              ? `${fmtNum(kl.totals.sends)} sent · ${fmtNum(kl.totals.orders)} orders`
+              ? `As Klaviyo counts it, including orders after an email was only opened · ${fmtNum(kl.totals.sends)} sent · ${fmtNum(kl.totals.orders)} orders`
               : "not available"
           }
         />

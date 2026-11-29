@@ -43,3 +43,18 @@ export async function callBfAdmin<T>(body: Record<string, unknown>): Promise<T> 
   if (!res.ok) throw new Error(`bf-admin returned ${res.status}`);
   return (await res.json()) as T;
 }
+
+/** Call another of the site's own edge functions (e.g. bf-sales) with the same key. */
+export async function callBfFunction<T>(slug: string, body: Record<string, unknown>): Promise<T> {
+  const base = process.env["SUPABASE_URL"];
+  if (!base) throw new Error("SUPABASE_URL is not set");
+  const key = await getBfSetting("edge_key");
+  if (!key) throw new Error("bf_settings.edge_key is missing");
+  const res = await fetch(`${base.replace(/\/+$/, "")}/functions/v1/${slug}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...body, key }),
+  });
+  if (!res.ok) throw new Error(`${slug} returned ${res.status}`);
+  return (await res.json()) as T;
+}

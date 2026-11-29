@@ -17,7 +17,7 @@
 //   products   which products were viewed / added to cart / reached checkout
 //   summary    plain-English summary by Lovable's AI gateway (via bf-admin)
 
-import { callBfAdmin } from "./bf-edge.server";
+import { callBfAdmin, callBfFunction } from "./bf-edge.server";
 import { CAMPAIGN_END, CAMPAIGN_START } from "./campaign-config";
 import { ammanDate, computeCohort, ODOO_CONNECTOR_SOURCE, type Loose } from "./cohort.server";
 import { fetchSiteOrders } from "./shopify-admin.server";
@@ -149,10 +149,10 @@ function groupChannels(rows: ShopifyChannel[]): ChannelGroup[] {
 /** Shopify Analytics "Total sales" by channel for whole Amman days. */
 async function shopifySalesByChannel(r: Range): Promise<ShopifyChannel[]> {
   const d = days(r);
-  const res = await callBfAdmin<
+  const res = await callBfFunction<
     | { status: "ok"; rows: Array<{ channel: string; total: number; orders: number }> }
     | { status: "error"; message: string }
-  >({ action: "shopify_sales", from: d.from, to: d.to });
+  >("bf-sales", { from: d.from, to: d.to });
   if (res.status !== "ok") throw new Error(res.message);
   return res.rows.map((x) => ({ channel: x.channel, orders: x.orders, revenue: x.total }));
 }
@@ -284,11 +284,13 @@ type InfluenceRow = {
   net_jod: number;
   influenced: boolean;
   main_reason: string | null;
+  reasons: string[] | null;
   klaviyo_message: string | null;
   codes_counted: string[] | null;
   code_programmes: string[] | null;
   ga_source: string | null;
   ga_medium: string | null;
+  ga_campaign?: string | null;
   visit_source: string | null;
   visit_medium: string | null;
   /** 'paid' = Meta ads, 'organic' = Instagram / Facebook without ads, null = no Meta. */
@@ -335,6 +337,25 @@ function topBuckets(
   return [...m.values()].sort((a, b) => b.revenue - a.revenue).slice(0, limit);
 }
 
+/**
+ * The reason an order counts as helped by marketing. A bare email open never
+ * qualifies on its own, so when Pulse's main reason is "Klaviyo open" the
+ * order is shown under what did qualify it: a tagged link (campaign tag on the
+ * visit) or a marketing discount code.
+ */
+function qualifyingReason(r: InfluenceRow): string {
+  const main = r.main_reason ?? "Other";
+  if (!/open/i.test(main)) return main;
+  const rs = r.reasons ?? [];
+  // GA placeholders like "(direct)" or "(not set)" are not campaign tags.
+  const realCampaign = !!r.ga_campaign && !r.ga_campaign.trim().startsWith("(");
+  if (rs.some((x) => /visit source|marketing source/i.test(x)) || realCampaign) {
+    return "Campaign link";
+  }
+  if (rs.some((x) => /discount code/i.test(x))) return "Marketing discount code";
+  return "Campaign link";
+}
+
 function influenceSummary(rows: InfluenceRow[]) {
   // "Helped by marketing" = Pulse's influenced_strict (not a bare email open,
   // not staff drafts or the till, not points vouchers).
@@ -355,7 +376,7 @@ function influenceSummary(rows: InfluenceRow[]) {
     metaPaid: { orders: paid.length, revenue: sum(paid) },
     /** Instagram / Facebook without ads: link in bio, stories, referrals. Never added to paid. */
     metaOrganic: { orders: organic.length, revenue: sum(organic) },
-    byReason: topBuckets(infl, (r) => r.main_reason ?? "Other", 12),
+    byReason: topBuckets(infl, qualifyingReason, 12),
     byChannel: topBuckets(rows, (r) => r.channel, 12),
     topKlaviyoMessages: topBuckets(infl, (r) => r.klaviyo_message, 10),
     // Grouped by programme (one-off personal codes like FR-PO15-XXXX roll up),
@@ -799,7 +820,32 @@ function factsForAi(r: ReportCore): Record<string, unknown> {
           })
         : { not_available: r.store.reason },
     marketing_influenced_revenue: { now: sec(r.marketing.now), before: sec(r.marketing.before) },
-    klaviyo_emails_and_sms: sec(r.klaviyo),
+    klaviyo_emails_and_sms:
+      r.klaviyo.status === "ok"
+        ? (() => {
+            const k = r.klaviyo.data as {
+              campaigns: Array<Record<string, unknown>>;
+              totals: Record<string, unknown>;
+            };
+            const pctOf = (v: unknown) =>
+              typeof v === "number" ? Math.round(v * 10000) / 100 : "no data";
+            return {
+              what_this_is:
+                "Klaviyo's own attribution: orders Klaviyo credits to a message, including orders after an email was only opened. Bigger than 'Helped by marketing' on purpose; do not compare them as if they measured the same thing.",
+              totals: round(k.totals),
+              campaigns: k.campaigns.map((c) => ({
+                name: c["name"],
+                sent_on: c["sentOn"],
+                channel: c["channel"],
+                sent: c["sent"],
+                open_rate_percent: pctOf(c["openRate"]),
+                click_rate_percent: pctOf(c["clickRate"]),
+                orders: c["orders"],
+                revenue_jod: round(c["revenue"]),
+              })),
+            };
+          })()
+        : { not_available: r.klaviyo.reason },
     meta_ads: (() => {
       const m =
         r.marketing.now.status === "ok"
@@ -833,7 +879,7 @@ function factsForAi(r: ReportCore): Record<string, unknown> {
       "'What worked' may ONLY contain things that went UP vs before or clearly beat the others. A channel or message whose revenue went DOWN (see channel_changes_vs_before) belongs in 'What didn't', even if it is still large.",
       "Never recommend cutting, pausing or dropping a channel, email path or ad based on one period's number. Suggest testing or watching it instead.",
       "Never make a claim that contradicts these notes or the report's footnotes (for example about which days have shop till data).",
-      "Klaviyo Path B emails went to subscribers who had not opened in 90 days; their low open rates are real (checked in Klaviyo), not missing data.",
+      "Klaviyo Path B emails went to subscribers who had not opened in 90 days; their low open rates are real (checked in Klaviyo), not missing data. Quote open and click rates exactly as given in open_rate_percent / click_rate_percent (e.g. 0.49%), never round them to 0%.",
       "Never recommend setting up or enabling tracking that tracking_status says is already ON. If the Black Friday site was not launched in this period, say so in one line and do not treat its zeros as a failure.",
     ],
   };
