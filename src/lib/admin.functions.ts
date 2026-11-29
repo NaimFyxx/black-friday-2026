@@ -803,6 +803,49 @@ function toCustomers(raw: unknown): CustomersDay | null {
       : null,
   };
 }
+/** The Fyxx Friday 2026 price run (bf_price_snapshot.apply_run_id). */
+const SALE_PRICE_RUN = "apply-2026-11-27";
+
+/**
+ * Which item categories were part of Fyxx Friday: the Shopify product types
+ * in the sale's price run (bf_sale_categories), plus the product-type prefixes
+ * of the sale's own categories (Bundles were already discounted, so they are
+ * not in the price run). Shop items carry Odoo category names ("Accessory",
+ * "Liqueur"), so the match ignores case and a plural "s", and a short name
+ * also matches a type that ends with it ("Accessory" -> "Bar Accessory").
+ * Returns null (show everything) if the list can't be read.
+ */
+async function saleCategoryFilter(
+  client: Loose,
+  mapping: unknown,
+): Promise<((category: string) => boolean) | null> {
+  const { data, error } = await client.rpc("bf_sale_categories", { p_run: SALE_PRICE_RUN });
+  if (error || !Array.isArray(data) || data.length === 0) return null;
+  const norm = (x: string) => x.trim().toLowerCase().replace(/s$/, "");
+  const types = (data as unknown[]).map((x) => norm(String(x)));
+  const prefixes = (Array.isArray(mapping) ? mapping : []).flatMap((m) => {
+    const p = (m as Record<string, unknown>)["product_type_prefixes"];
+    return Array.isArray(p) ? p.map((x) => String(x).trim().toLowerCase()) : [];
+  });
+  return (category: string) => {
+    const c = norm(category);
+    if (!c) return false;
+    if (prefixes.some((p) => p && category.trim().toLowerCase().startsWith(p))) return true;
+    return types.some((t) => t === c || t.endsWith(` ${c}`));
+  };
+}
+
+function onlySaleItems(
+  items: ItemsSold | null,
+  inSale: ((category: string) => boolean) | null,
+): ItemsSold | null {
+  if (!items || !inSale) return items;
+  return {
+    byCategory: items.byCategory.filter((r) => inSale(r.name)),
+    top: items.top.filter((r) => inSale(r.category)).slice(0, 15),
+  };
+}
+
 export type SalesForecast = {
   mode: "before" | "friday" | "after";
   now: string;
@@ -893,6 +936,7 @@ export const getSalesForecast = createServerFn({ method: "GET" }).handler(
       "forecast_buy_rates",
       "forecast_record",
       "forecast_costs",
+      "category_mapping",
     ];
     const { data: rows, error } = await client
       .from("bf_settings")
@@ -1000,10 +1044,16 @@ export const getSalesForecast = createServerFn({ method: "GET" }).handler(
         }
       : null;
     const fc = cfg.get("forecast_costs") as Record<string, unknown> | undefined;
+    // "What sold": only the categories that were in Fyxx Friday (no beer, ice,
+    // mixers...), from the sale's own price run plus the Bundles category.
+    const inSale = await saleCategoryFilter(client, cfg.get("category_mapping"));
     return {
       items: {
-        thisYear: thisYearItems,
-        lastYear: toItems((ly as Record<string, unknown> | undefined)?.["items"]),
+        thisYear: onlySaleItems(thisYearItems, inSale),
+        lastYear: onlySaleItems(
+          toItems((ly as Record<string, unknown> | undefined)?.["items"]),
+          inSale,
+        ),
       },
       customers: {
         thisYear: thisYearCustomers,

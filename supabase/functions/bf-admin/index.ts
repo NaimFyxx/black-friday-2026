@@ -1048,7 +1048,7 @@ async function daySales(since: string, until: string, wantList = false) {
     byHour,
     items: {
       byCategory: rollUp(items, (i) => i.category, 30),
-      top: rollUp(items, (i) => i.title, 15),
+      top: rollUp(items, (i) => i.title, 60),
     },
     cancelled,
     edited,

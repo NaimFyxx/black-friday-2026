@@ -1600,9 +1600,11 @@ function ItemsSoldPanel({
         </div>
       </div>
       <p className="mt-3 text-xs text-muted-foreground">
-        Every channel (online, app, staff orders and the shop&apos;s Retail sales); Dine-In, gift
-        cards and tips left out. Category = Shopify product type (online) or Odoo product category
-        (shop).
+        Only categories that were in Fyxx Friday are shown (the product types in the sale&apos;s
+        price list, plus bundles), so beer, ice, mixers and other items that weren&apos;t on sale
+        are left out, for 2026 and 2025 alike. Every channel (online, app, staff orders and the
+        shop&apos;s Retail sales); Dine-In, gift cards and tips left out. Category = Shopify product
+        type (online) or Odoo product category (shop).
       </p>
     </Panel>
   );
