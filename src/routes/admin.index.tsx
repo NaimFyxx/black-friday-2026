@@ -798,6 +798,7 @@ function CustomersSection() {
               />
             </Panel>
           </div>
+          <TierBreakdown />
           <div className="grid gap-3 lg:grid-cols-2">
             <CustomerList
               title="Had an account for over a year, first order today"
@@ -957,6 +958,127 @@ function WalkIn({
         {lyOrders !== undefined ? `. 2025: ${count(lyOrders)}` : ""}
       </p>
     </div>
+  );
+}
+
+const TIER_ORDER = ["Platinum", "Gold", "Silver", "Blue", "No tier"];
+const TIER_DOT: Record<string, string> = {
+  Platinum: "bg-slate-500",
+  Gold: "bg-amber-500",
+  Silver: "bg-slate-300",
+  Blue: "bg-sky-500",
+  "No tier": "bg-foreground/20",
+};
+
+/** Fyxx Friday buyers by Fyxx Rewards tier, and what each tier spent on the day. */
+function TierBreakdown() {
+  const fn = useServerFn(getCohortReport);
+  const { data } = useQuery({
+    queryKey: ["admin-cohort"],
+    queryFn: () => fn(),
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+  const rows = [...(data?.tiers ?? [])].sort(
+    (a, b) => TIER_ORDER.indexOf(a.tier) - TIER_ORDER.indexOf(b.tier),
+  );
+  if (rows.length === 0) return null;
+  const all = rows.reduce(
+    (t, r) => ({
+      customers: t.customers + r.customers,
+      orders: t.orders + r.orders,
+      spend: t.spend + r.spend,
+    }),
+    { customers: 0, orders: 0, spend: 0 },
+  );
+  const maxAvg = Math.max(1, ...rows.map((r) => (r.customers ? r.spend / r.customers : 0)));
+  const jod3 = (v: number) =>
+    v.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+  const checked = rows.find((r) => r.checkedAt)?.checkedAt ?? null;
+  return (
+    <Panel className="overflow-x-auto">
+      <p className="text-[10px] tracking-[0.2em] text-muted-foreground uppercase">
+        By Fyxx Rewards tier
+      </p>
+      <table className="mt-2 w-full min-w-[560px] text-xs">
+        <thead>
+          <tr className="text-left text-muted-foreground">
+            <th className="pb-1 font-normal">Tier</th>
+            <th className="pb-1 text-right font-normal">Customers</th>
+            <th className="pb-1 text-right font-normal">Orders</th>
+            <th className="pb-1 text-right font-normal">Spent (JOD)</th>
+            <th className="pb-1 pl-3 font-normal">Average per customer (JOD)</th>
+            <th className="pb-1 text-right font-normal">Average order (JOD)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => {
+            const avg = r.customers ? r.spend / r.customers : 0;
+            return (
+              <tr key={r.tier} className="border-t border-border/60">
+                <td className="py-1.5 pr-2">
+                  <span
+                    className={`mr-1.5 inline-block size-2 rounded-full ${TIER_DOT[r.tier] ?? "bg-foreground/20"}`}
+                  />
+                  {r.tier}
+                  {r.newCustomers > 0 && (
+                    <span className="block text-[10px] text-muted-foreground">
+                      {count(r.newCustomers)} new on the day
+                    </span>
+                  )}
+                </td>
+                <td className="py-1.5 text-right tabular-nums">
+                  {count(r.customers)}
+                  <span className="block text-[10px] text-muted-foreground">
+                    {share(r.customers, all.customers)}
+                  </span>
+                </td>
+                <td className="py-1.5 text-right tabular-nums">{count(r.orders)}</td>
+                <td className="py-1.5 text-right tabular-nums">
+                  {jod3(r.spend)}
+                  <span className="block text-[10px] text-muted-foreground">
+                    {share(r.spend, all.spend)}
+                  </span>
+                </td>
+                <td className="py-1.5 pl-3">
+                  <span className="flex items-center gap-2">
+                    <span className="h-2 flex-1 rounded-sm bg-foreground/5">
+                      <span
+                        className="block h-2 rounded-sm bg-ff-red"
+                        style={{ width: `${(avg / maxAvg) * 100}%` }}
+                      />
+                    </span>
+                    <span className="w-16 text-right tabular-nums">{jod3(avg)}</span>
+                  </span>
+                </td>
+                <td className="py-1.5 text-right tabular-nums">
+                  {r.orders ? jod3(r.spend / r.orders) : "–"}
+                </td>
+              </tr>
+            );
+          })}
+          <tr className="border-t border-border font-medium">
+            <td className="py-1.5">All</td>
+            <td className="py-1.5 text-right tabular-nums">{count(all.customers)}</td>
+            <td className="py-1.5 text-right tabular-nums">{count(all.orders)}</td>
+            <td className="py-1.5 text-right tabular-nums">{jod3(all.spend)}</td>
+            <td className="py-1.5 pl-3 text-right tabular-nums">
+              {all.customers ? jod3(all.spend / all.customers) : "–"}
+            </td>
+            <td className="py-1.5 text-right tabular-nums">
+              {all.orders ? jod3(all.spend / all.orders) : "–"}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Everyone who bought on Fyxx Friday with a Shopify customer (online, staff orders and shop
+        till orders with the customer on them; walk-ins and staff accounts left out). Tier from the
+        Fyxx Rewards tag in Shopify
+        {checked ? `, checked ${fmtDate(checked)}` : ""}, so a shopper whose Black Friday spend
+        moved them up shows their new tier. Spent = Shopify&apos;s Total sales for 27 Nov.
+      </p>
+    </Panel>
   );
 }
 

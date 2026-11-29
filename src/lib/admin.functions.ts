@@ -1671,6 +1671,15 @@ export type CohortReport = {
     margin: number;
   }>;
   updatedAt: string | null;
+  /** Fyxx Friday buyers by Fyxx Rewards tier (Shopify tag "tier: X"): spend on the day. */
+  tiers: Array<{
+    tier: string;
+    customers: number;
+    newCustomers: number;
+    orders: number;
+    spend: number;
+    checkedAt: string | null;
+  }>;
   /** What Fyxx Friday 2026 cost: Meta ads, flyers, free gifts (bf_settings.forecast_costs). */
   cost: { metaAds: number; flyers: number; gifts: number };
 };
@@ -1706,6 +1715,8 @@ export const getCohortReport = createServerFn({ method: "GET" }).handler(
     const [ff26, ff25] = await Promise.all([rows("ff26"), rows("ff25")]);
     const { data: w, error: we } = await client.rpc("bf_cohort_weeks", { p_cohort: "ff26" });
     if (we) throw new Error(we.message);
+    const { data: t, error: te } = await client.rpc("bf_cohort_tiers", { p_cohort: "ff26" });
+    if (te) throw new Error(te.message);
     const { data: cfg } = await client
       .from("bf_settings")
       .select("key, value")
@@ -1724,6 +1735,14 @@ export const getCohortReport = createServerFn({ method: "GET" }).handler(
         orders: n(r["orders"]),
         spend: n(r["spend"]),
         margin: n(r["margin"]),
+      })),
+      tiers: ((t as Record<string, unknown>[] | null) ?? []).map((r) => ({
+        tier: String(r["tier"]),
+        customers: n(r["customers"]),
+        newCustomers: n(r["new_customers"]),
+        orders: n(r["orders"]),
+        spend: n(r["spend"]),
+        checkedAt: (r["checked_at"] as string | null) ?? null,
       })),
       updatedAt: (get("cohort_refresh_ff26")?.["at"] as string | undefined) ?? null,
       cost: { metaAds: n(fc["meta_ads"]), flyers: n(fc["flyers"]), gifts: n(fc["gifts"]) },

@@ -1009,3 +1009,4 @@ Owner approved the bf_events change.
   - Meta card relabelled "Meta in the shopper's journey"; no ROAS until Pulse ships a clicked-ad figure.
   - AI facts: no cutting channels on one period, no claims against footnotes, Website as one figure.
   - bf-admin was not redeployed by Lovable after commit 8d6d925 (shopify_sales "Unknown action" at 29 Nov); until it is, the report uses the Pulse fallback.
+- 29 Nov: Customers section, "By Fyxx Rewards tier". bf_cohort got loyalty_tier, tier_checked_at, bf_spend, bf_orders; RPC bf_cohort_tiers(cohort). Filled once for ff26 (Black Friday is over): tier from the Shopify tag "tier: X" (searched per tier, 29 Nov), spend and orders from ShopifyQL total_sales by customer_id for 27 Nov. Pulse's shopify_customers.loyalty_tier was not used: synced 29 Aug and missing 58 of the buyers. getCohortReport returns tiers. 251 buyers: Platinum 35, Gold 53, Silver 36, Blue 60, no tier 67.
