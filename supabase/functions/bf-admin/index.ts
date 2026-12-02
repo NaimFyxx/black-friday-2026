@@ -322,11 +322,17 @@ type Bucket = {
    */
   noCustomer: number;
   noCustomerTotal: number;
+  /** Orders on a staff account (tag CUSTOMER_INTERNAL / INTERNAL_EMPLOYEE):
+   *  a known person, but not a customer. Kept apart from walk-ins. */
+  staffOrders: number;
+  staffTotal: number;
 };
 const bucket = (): Bucket => ({
   newCustomers: 0,
   noCustomer: 0,
   noCustomerTotal: 0,
+  staffOrders: 0,
+  staffTotal: 0,
   orders: 0,
   total: 0,
   margin: 0,
@@ -694,6 +700,11 @@ async function customerSummary(
       orders: online.noCustomer,
       total: r3(online.noCustomerTotal),
     },
+    // Orders on staff accounts (employees), online and staff orders.
+    staffAccounts: {
+      orders: online.staffOrders,
+      total: r3(online.staffTotal),
+    },
   };
   for (const b of buyers.values()) {
     out.buyers += 1;
@@ -890,9 +901,13 @@ async function daySales(since: string, until: string, wantList = false) {
       const firstId = o.customer?.first?.nodes?.find((x: any) => !x.cancelledAt)?.id;
       // Walk-in placeholders ("Shopify Draft (No Customer)") count as no customer.
       if (o.customer && isWalkIn(o.customer.displayName)) o.customer = null;
-      // Staff accounts (tagged internal) aren't customers either.
-      if (o.customer && isInternal(o.customer.tags)) o.customer = null;
-      if (!o.customer) {
+      // Staff accounts (tagged internal) aren't customers either; counted apart.
+      const staff = !!o.customer && isInternal(o.customer.tags);
+      if (staff) o.customer = null;
+      if (staff) {
+        one.staffOrders = 1;
+        one.staffTotal = one.total;
+      } else if (!o.customer) {
         one.noCustomer = 1;
         one.noCustomerTotal = one.total;
       } else if (firstId === o.id) one.newCustomers = 1;
@@ -991,6 +1006,8 @@ async function daySales(since: string, until: string, wantList = false) {
             "newCustomers",
             "noCustomer",
             "noCustomerTotal",
+            "staffOrders",
+            "staffTotal",
             "memberOrders",
           ] as const) {
             dinePart[k] = one[k];

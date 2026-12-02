@@ -737,6 +737,8 @@ export type CustomersDay = {
   } | null;
   /** Online orders with no real customer (walk-in placeholder or none). */
   noCustomer: { orders: number; total: number } | null;
+  /** Orders on staff accounts (employees): not walk-ins, not customers. */
+  staffAccounts: { orders: number; total: number } | null;
   /** New (first order), retained (ordered in the last 6 months), reactivated (6+ months away). */
   types: Record<"new" | "retained" | "reactivated", { buyers: number; total: number }> | null;
 };
@@ -797,6 +799,12 @@ function toCustomers(raw: unknown): CustomersDay | null {
           });
           return { new: one("new"), retained: one("retained"), reactivated: one("reactivated") };
         })()
+      : null,
+    staffAccounts: r["staffAccounts"]
+      ? {
+          orders: n(obj(r["staffAccounts"])["orders"]),
+          total: n(obj(r["staffAccounts"])["total"]),
+        }
       : null,
     noCustomer: r["noCustomer"]
       ? { orders: n(obj(r["noCustomer"])["orders"]), total: n(obj(r["noCustomer"])["total"]) }

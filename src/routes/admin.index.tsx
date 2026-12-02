@@ -842,6 +842,13 @@ function CustomersSection() {
               <p className="mt-2 text-xs text-muted-foreground">
                 Not counted as new or returning: we don&apos;t know who they are.
               </p>
+              {c.staffAccounts && c.staffAccounts.orders > 0 && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Also left out of customers: {count(c.staffAccounts.orders)} orders on staff
+                  accounts ({formatJod(c.staffAccounts.total)}), employees ordering on their own
+                  account. They are not walk-ins and not counted above.
+                </p>
+              )}
             </Panel>
           )}
           <p className="text-xs text-muted-foreground">
