@@ -1032,3 +1032,11 @@ Owner approved the bf_events change.
 - `src/lib/analytics.ts`: `fromApp` is now true for both app tags, `fyxx-app` (app banners) and `fyxx_app` (?from=app links). Before, only `fyxx_app` counted, and the banners use `fyxx-app`, so every visit had `from_app = false`.
 - Backfilled `bf_events.from_app = true` for 2,322 existing events with either tag (bf_ table only).
 - GA: no Google Analytics connector is loaded in this session, so app data in GA was not read.
+
+## 3 Dec 2026: bf-ga (Google Analytics reader)
+
+- New edge function `supabase/functions/bf-ga` (deployed via MCP as v1, verify_jwt false, gated by bf_settings.edge_key like bf-sales). Read only on Google Analytics.
+- Uses Pulse's Google robot secret GA_SERVICE_ACCOUNT_JSON (owner's OK, 3 Dec). Touches no Pulse table or function.
+- `{ key, from, to, property: "app"|"web", by: "date"|"source"|"channel"|"os" }` returns sessions, users, new users, add to carts, checkouts, purchases, revenue.
+- Not wired into the dashboard pages yet. Checked: app property 27 Nov = 1,325 sessions, 804 users, 143 purchases, JOD 13,954.851 (matches mkt_ga_purchases).
+- Order 8200700395767 (#171193, JOD 5,365 on 23 Nov) confirmed real by the owner: a regular big-spending customer.
