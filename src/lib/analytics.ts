@@ -180,7 +180,8 @@ function logEvent(
       path: window.location.pathname,
       ...utm,
       referrer: getFirstReferrer(),
-      fromApp: utm.utm_source === "fyxx_app",
+      // Both app tags: "fyxx-app" (app banners) and "fyxx_app" (?from=app links).
+      fromApp: utm.utm_source === "fyxx_app" || utm.utm_source === "fyxx-app",
       value: extra.value !== undefined && Number.isFinite(extra.value) ? extra.value : undefined,
       currency: extra.currency,
       itemCount: extra.itemCount,

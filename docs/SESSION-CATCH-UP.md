@@ -1026,3 +1026,9 @@ Owner approved the bf_events change.
   - Sales = current total (after refunds and edits) minus tips: bf-admin orders action returns `net` and `sessionId`.
   - Meta ads: paid-social rows with source ig / fb / instagram / facebook / meta (and {{site_source_name}}) merged into one "meta" row per ad.
   - Custom From / to date inputs (whole Amman days) on the Links page.
+
+## 3 Dec 2026: app flag fixed
+
+- `src/lib/analytics.ts`: `fromApp` is now true for both app tags, `fyxx-app` (app banners) and `fyxx_app` (?from=app links). Before, only `fyxx_app` counted, and the banners use `fyxx-app`, so every visit had `from_app = false`.
+- Backfilled `bf_events.from_app = true` for 2,322 existing events with either tag (bf_ table only).
+- GA: no Google Analytics connector is loaded in this session, so app data in GA was not read.
