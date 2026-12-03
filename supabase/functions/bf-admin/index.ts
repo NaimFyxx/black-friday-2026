@@ -99,6 +99,8 @@ const ORDERS_QUERY = `
         id name createdAt cancelledAt displayFinancialStatus
         customAttributes { key value }
         totalPriceSet { shopMoney { amount currencyCode } }
+        currentTotalPriceSet { shopMoney { amount } }
+        totalTipReceivedSet { shopMoney { amount } }
         customer { numberOfOrders }
       }
     }
@@ -158,6 +160,11 @@ async function siteOrders(since: string, until: string) {
         o.customAttributes.map((a: any) => [a.key, a.value ?? ""]),
       );
       const n = o.customer ? Number(o.customer.numberOfOrders) : NaN;
+      // Now, after refunds and order edits, without the tip (Shopify's own sales figure).
+      const net = r3(
+        (Number(o.currentTotalPriceSet?.shopMoney?.amount ?? o.totalPriceSet.shopMoney.amount) ||
+          0) - (Number(o.totalTipReceivedSet?.shopMoney?.amount) || 0),
+      );
       if (!attr.has("_bf_session")) {
         if (attr.get("_bf_visit")) {
           afterVisit.push({
@@ -165,6 +172,7 @@ async function siteOrders(since: string, until: string) {
             name: o.name,
             createdAt: o.createdAt,
             total: Number(o.totalPriceSet.shopMoney.amount) || 0,
+            net,
             currency: o.totalPriceSet.shopMoney.currencyCode,
             cancelled: o.cancelledAt != null,
             financialStatus: o.displayFinancialStatus ?? null,
@@ -184,6 +192,8 @@ async function siteOrders(since: string, until: string) {
         name: o.name,
         createdAt: o.createdAt,
         total: Number(o.totalPriceSet.shopMoney.amount) || 0,
+        net,
+        sessionId: attr.get("_bf_session") || null,
         currency: o.totalPriceSet.shopMoney.currencyCode,
         cancelled: o.cancelledAt != null,
         financialStatus: o.displayFinancialStatus ?? null,

@@ -1561,14 +1561,26 @@ export type LinkRow = {
   orders: number;
   revenue: number;
   new_customers: number;
+  /** Visits (tab sessions) that placed at least one order. */
+  ordered_sessions: number;
 };
+
+/** Sources that mean a Meta ad, whatever placement it ran on. */
+const META_AD_SOURCES = new Set(["ig", "fb", "instagram", "facebook", "meta"]);
 
 /**
  * /admin/links: every tagged link (each ad, email, story, banner) with its
- * funnel and the orders placed through this site's checkout, credited to the
- * link the visitor first came from (bf_link_funnel + Shopify orders). Read
- * only. Visits with no tag are summed into `untagged`. Test links and team
- * visits are left out.
+ * funnel and the orders placed through this site's checkout. Read only.
+ *
+ * One rule for everything: a visit (tab session) belongs to the link its
+ * first event carries, which is the first tagged link that browser ever came
+ * from (bf_link_funnel). An order belongs to the visit that placed it
+ * (_bf_session on the order), so it sits on the same row as that visit; an
+ * order whose visit isn't in the event log falls back to the link on its
+ * cart. One Meta ad is one row whether it ran on Facebook or Instagram.
+ * Sales = Shopify's current total (after refunds and edits), without tips.
+ * Visits and orders with no tag are summed into `untagged`; test links and
+ * team visits are left out completely.
  */
 export const getLinks = createServerFn({ method: "GET" })
   .validator((d: unknown) => RangeInput.parse(d))
@@ -1593,25 +1605,33 @@ export const getLinks = createServerFn({ method: "GET" })
     );
 
     const blank = (v: string | null | undefined) => (v && v.trim() ? v.trim() : null);
+    type Tags = {
+      src: string | null;
+      med: string | null;
+      camp: string | null;
+      content: string | null;
+    };
+    /** Clean tags: null source = untagged, "test" = a test link (left out). */
+    const tagsOf = (t: Tags): { source: string | null; test: boolean; t: Tags } => {
+      let s = normalizeSource(blank(t.src));
+      const m = blank(t.med);
+      if (!s) return { source: null, test: false, t };
+      if (testSources.has(s.toLowerCase())) return { source: s, test: true, t };
+      // One Meta ad, one row: Facebook and Instagram placements together.
+      if (m?.toLowerCase() === "paid-social" && META_AD_SOURCES.has(s.toLowerCase())) s = "meta";
+      return { source: s, test: false, t: { ...t, src: s, med: m } };
+    };
     const rows = new Map<string, LinkRow>();
     const untagged = { sessions: 0, cart_sessions: 0, orders: 0, revenue: 0 };
-    const row = (
-      src: string | null,
-      med: string | null,
-      camp: string | null,
-      content: string | null,
-    ): LinkRow | null => {
-      const s = normalizeSource(blank(src));
-      if (!s) return null;
-      if (testSources.has(s.toLowerCase())) return null;
-      const m = blank(med);
-      const c = blank(camp);
-      const ct = blank(content);
-      const k = key(s, m, c, ct);
+    const row = (t: Tags): LinkRow => {
+      const m = blank(t.med);
+      const c = blank(t.camp);
+      const ct = blank(t.content);
+      const k = key(t.src, m, c, ct);
       let r = rows.get(k);
       if (!r) {
         r = {
-          utm_source: s,
+          utm_source: t.src,
           utm_medium: m,
           utm_campaign: c,
           utm_content: ct,
@@ -1622,6 +1642,7 @@ export const getLinks = createServerFn({ method: "GET" })
           orders: 0,
           revenue: 0,
           new_customers: 0,
+          ordered_sessions: 0,
         };
         rows.set(k, r);
       }
@@ -1639,37 +1660,96 @@ export const getLinks = createServerFn({ method: "GET" })
       checkout_sessions: number | string;
     };
     for (const f of (funnel.data as F[] | null) ?? []) {
-      const r = row(f.utm_source, f.utm_medium, f.utm_campaign, f.utm_content);
-      if (!r) {
-        if (!blank(f.utm_source)) {
-          untagged.sessions += n(f.sessions);
-          untagged.cart_sessions += n(f.cart_sessions);
-        }
+      const tg = tagsOf({
+        src: f.utm_source,
+        med: f.utm_medium,
+        camp: f.utm_campaign,
+        content: f.utm_content,
+      });
+      if (tg.test) continue;
+      if (!tg.source) {
+        untagged.sessions += n(f.sessions);
+        untagged.cart_sessions += n(f.cart_sessions);
         continue;
       }
+      const r = row(tg.t);
       r.sessions += n(f.sessions);
       r.product_views += n(f.product_views);
       r.cart_sessions += n(f.cart_sessions);
       r.checkout_sessions += n(f.checkout_sessions);
     }
 
+    // The link each ordering visit belongs to: its first event in the range,
+    // the same rule bf_link_funnel uses for visits.
     let currency = "JOD";
+    const sessionTags = new Map<string, { tags: Tags; internal: boolean }>();
     if (shop.status === "ok") {
+      const ids = [...new Set(shop.orders.map((o) => o.sessionId).filter((v): v is string => !!v))];
+      for (let i = 0; i < ids.length; i += 200) {
+        const { data, error } = await client
+          .from("bf_events")
+          .select(
+            "session_id, created_at, utm_source, utm_medium, utm_campaign, utm_content, referrer, internal",
+          )
+          .in("session_id", ids.slice(i, i + 200))
+          .gte("created_at", range.since)
+          .lt("created_at", range.until)
+          .order("created_at", { ascending: true })
+          .limit(20000);
+        if (error) throw new Error(error.message);
+        for (const e of (data ?? []) as Array<Record<string, string | boolean | null>>) {
+          const sid = String(e["session_id"]);
+          const seen = sessionTags.get(sid);
+          if (seen) {
+            if (e["internal"]) seen.internal = true;
+            continue;
+          }
+          const src = (e["utm_source"] as string | null) ?? null;
+          sessionTags.set(sid, {
+            tags: {
+              src,
+              // As in bf_link_funnel: with no source, the referring site.
+              med: src
+                ? ((e["utm_medium"] as string | null) ?? null)
+                : (e["referrer"] as string | null),
+              camp: (e["utm_campaign"] as string | null) ?? null,
+              content: (e["utm_content"] as string | null) ?? null,
+            },
+            internal: !!e["internal"],
+          });
+        }
+      }
+
+      const orderedSessions = new Map<LinkRow, Set<string>>();
       for (const o of shop.orders) {
         if (o.cancelled) continue;
         currency = o.currency;
-        const r = row(o.utm_source, o.utm_medium, o.utm_campaign, o.utm_content);
-        if (!r) {
-          if (!blank(o.utm_source)) {
-            untagged.orders += 1;
-            untagged.revenue += o.total;
-          }
+        const fromVisit = o.sessionId ? sessionTags.get(o.sessionId) : undefined;
+        if (fromVisit?.internal) continue; // the team's own test orders
+        const tg = tagsOf(
+          fromVisit?.tags ?? {
+            src: o.utm_source,
+            med: o.utm_medium,
+            camp: o.utm_campaign,
+            content: o.utm_content,
+          },
+        );
+        if (tg.test) continue;
+        const sales = o.net ?? o.total;
+        if (!tg.source) {
+          untagged.orders += 1;
+          untagged.revenue += sales;
           continue;
         }
+        const r = row(tg.t);
         r.orders += 1;
-        r.revenue += o.total;
+        r.revenue += sales;
         if (o.isFirstOrder) r.new_customers += 1;
+        const set = orderedSessions.get(r) ?? new Set<string>();
+        set.add(o.sessionId ?? o.id);
+        orderedSessions.set(r, set);
       }
+      for (const [r, set] of orderedSessions) r.ordered_sessions = set.size;
     }
 
     return {

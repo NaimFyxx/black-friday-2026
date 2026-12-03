@@ -79,7 +79,16 @@ function groupRows(rows: LinkRow[]): Group[] {
 function LinksPage() {
   const fn = useServerFn(getLinks);
   const [rangeKey, setRangeKey] = useState<RangeKey>("campaign");
-  const range = rangeFor(rangeKey);
+  // Custom dates (whole Amman days, both included); null = use the preset.
+  const [custom, setCustom] = useState<{ from: string; to: string } | null>(null);
+  const range = custom
+    ? {
+        since: new Date(`${custom.from}T00:00:00+03:00`).toISOString(),
+        until: new Date(
+          new Date(`${custom.to}T00:00:00+03:00`).getTime() + 86_400_000,
+        ).toISOString(),
+      }
+    : rangeFor(rangeKey);
   const { data, isLoading, error } = useQuery({
     queryKey: ["admin-links", range],
     queryFn: () => fn({ data: range }),
@@ -99,7 +108,39 @@ function LinksPage() {
       </PageHeader>
 
       <div className="mt-2 flex flex-wrap items-center gap-3">
-        <RangePicker value={rangeKey} onChange={setRangeKey} />
+        <RangePicker
+          value={rangeKey}
+          onChange={(k) => {
+            setCustom(null);
+            setRangeKey(k);
+          }}
+        />
+        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <label htmlFor="links-from">From</label>
+          <input
+            id="links-from"
+            type="date"
+            className="rounded-md border border-border bg-background px-2 py-1 text-xs"
+            value={custom?.from ?? ""}
+            onChange={(e) => {
+              const from = e.target.value;
+              if (!from) return setCustom(null);
+              setCustom((c) => ({ from, to: c?.to && c.to >= from ? c.to : from }));
+            }}
+          />
+          <label htmlFor="links-to">to</label>
+          <input
+            id="links-to"
+            type="date"
+            className="rounded-md border border-border bg-background px-2 py-1 text-xs"
+            value={custom?.to ?? ""}
+            onChange={(e) => {
+              const to = e.target.value;
+              if (!to) return;
+              setCustom((c) => ({ from: c?.from && c.from <= to ? c.from : to, to }));
+            }}
+          />
+        </span>
         <span className="text-xs text-muted-foreground">{fmtRange(range)} (Amman time)</span>
       </div>
 
@@ -125,13 +166,18 @@ function LinksPage() {
           )}
 
           <Note>
-            A visit is one browser tab session; orders and sales are paid orders placed through this
-            site&apos;s checkout (cancelled left out), credited to the link the visitor first came
-            from. The grey line under each name is the exact tracking tags on the link (source /
-            medium / campaign / content). Visits without a tag (typed in, bookmarks, other sites):{" "}
-            {fmtNum(data.untagged.sessions)} visits, {fmtNum(data.untagged.orders)} orders,{" "}
-            {fmtMoney(data.untagged.revenue, cur)}; see Overview for those. Team visits and test
-            links are left out.
+            A visit is one browser tab session (a new tab, or each open of the Fyxx app&apos;s
+            built-in browser, is a new visit). Each visit belongs to the first tagged link that
+            browser ever came from, and each order to the visit it was placed in, so an order always
+            sits on the same row as its visit and is counted once. Orders are those placed through
+            this site&apos;s checkout; sales are Shopify&apos;s current total, after refunds and
+            order edits, with VAT and without tips; cancelled orders are left out. Facebook and
+            Instagram placements of the same Meta ad are one row. Visits that ordered = visits with
+            at least one order ÷ visits. The grey line under each name is the exact tracking tags on
+            the link (source / medium / campaign / content). No tag (typed in, bookmarks, other
+            sites): {fmtNum(data.untagged.sessions)} visits, {fmtNum(data.untagged.orders)} orders,{" "}
+            {fmtMoney(data.untagged.revenue, cur)}. Team visits and test links are left out
+            completely.
           </Note>
         </div>
       )}
@@ -186,7 +232,9 @@ function GroupTable({ g, currency }: { g: Group; currency: string }) {
                   <td className={`${TDR} hidden sm:table-cell`}>{fmtNum(r.checkout_sessions)}</td>
                   <td className={TDR}>{fmtNum(r.orders)}</td>
                   <td className={TDR}>{r.orders > 0 ? fmtMoney(r.revenue, currency) : "–"}</td>
-                  <td className={`${TDR} hidden sm:table-cell`}>{fmtPct(r.orders, r.sessions)}</td>
+                  <td className={`${TDR} hidden sm:table-cell`}>
+                    {fmtPct(r.ordered_sessions, r.sessions)}
+                  </td>
                 </tr>
               );
             })}

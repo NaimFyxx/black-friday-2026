@@ -13,6 +13,10 @@ export type SiteOrder = {
   name: string;
   createdAt: string;
   total: number;
+  /** Current total (after refunds and order edits), without the tip. */
+  net?: number;
+  /** This site's tab session that placed the order (_bf_session). */
+  sessionId?: string | null;
   currency: string;
   cancelled: boolean;
   /** Shopify payment status: PAID, PENDING, REFUNDED, PARTIALLY_REFUNDED... */
